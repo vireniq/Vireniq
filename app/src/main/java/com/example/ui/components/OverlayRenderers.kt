@@ -1,0 +1,855 @@
+package com.example.ui.components
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.CardGiftcard
+import androidx.compose.material.icons.rounded.Chat
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.ModeComment
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import com.example.data.CustomFontManager
+import com.example.data.ImportedFont
+import com.example.data.CreativePacks
+import com.example.data.SocialBadgeTemplate
+import com.example.data.StickerAnimation
+import com.example.data.StickerKind
+import com.example.data.StickerOverlay
+import com.example.data.TextFontStyle
+import com.example.data.TextOverlay
+import com.example.data.TextStylePreset
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private fun parseColorSafe(hex: String, fallback: Color = Color.White): Color = try {
+    Color(android.graphics.Color.parseColor(hex))
+} catch (_: Exception) {
+    fallback
+}
+
+private fun fontStyleToCompose(style: TextFontStyle): Pair<FontFamily, FontWeight> = when (style) {
+    TextFontStyle.SANS -> FontFamily.SansSerif to FontWeight.Medium
+    TextFontStyle.BOLD -> FontFamily.SansSerif to FontWeight.ExtraBold
+    TextFontStyle.SERIF -> FontFamily.Serif to FontWeight.Bold
+    TextFontStyle.MONO -> FontFamily.Monospace to FontWeight.Bold
+    TextFontStyle.CURSIVE -> FontFamily.Cursive to FontWeight.Bold
+    TextFontStyle.CONDENSED -> FontFamily.SansSerif to FontWeight.Black
+}
+
+private fun badgeIconFor(label: String, platform: String): ImageVector = when {
+    label.contains("BELL", ignoreCase = true) -> Icons.Rounded.NotificationsActive
+    label.contains("SUBSCRIBED", ignoreCase = true) -> Icons.Rounded.CheckCircle
+    label.contains("SUBSCRIBE", ignoreCase = true) -> Icons.Rounded.SmartDisplay
+    label.contains("LIKE", ignoreCase = true) -> Icons.Rounded.ThumbUp
+    label.contains("LOVE", ignoreCase = true) -> Icons.Rounded.Favorite
+    label.contains("SHARE", ignoreCase = true) -> Icons.Rounded.Share
+    label.contains("COMMENT", ignoreCase = true) -> Icons.Rounded.ModeComment
+    label.contains("FOLLOW", ignoreCase = true) -> Icons.Rounded.PersonAdd
+    label.contains("SAVE", ignoreCase = true) -> Icons.Rounded.Bookmark
+    label.contains("LIVE", ignoreCase = true) -> Icons.Rounded.LiveTv
+    label.contains("CHAT", ignoreCase = true) -> Icons.Rounded.Chat
+    label.contains("DM", ignoreCase = true) || label.contains("JOIN", ignoreCase = true) -> Icons.Rounded.Send
+    label.contains("GIVEAWAY", ignoreCase = true) -> Icons.Rounded.CardGiftcard
+    label.contains("PIN", ignoreCase = true) -> Icons.Rounded.PushPin
+    platform == "YT" -> Icons.Rounded.PlayArrow
+    else -> Icons.Rounded.AutoAwesome
+}
+
+@Composable
+private fun rememberAnimFactors(animName: String): Triple<Float, Float, Float> {
+    // returns Triple(scaleMul, rotationDelta, offsetYDp)
+    val inf = rememberInfiniteTransition(label = "overlay_$animName")
+    val phase by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = when (animName.uppercase()) {
+                    "SPIN" -> 2600
+                    "BOUNCE", "WIGGLE", "POP" -> 900
+                    "BLINK" -> 700
+                    else -> 1250
+                },
+                easing = if (animName.uppercase() == "SPIN") LinearEasing else FastOutSlowInEasing
+            ),
+            repeatMode = if (animName.uppercase() == "SPIN") RepeatMode.Restart else RepeatMode.Reverse
+        ),
+        label = "phase"
+    )
+    return when (animName.uppercase()) {
+        "PULSE", "GLOW" -> Triple(1f + phase * 0.14f, 0f, 0f)
+        "BOUNCE" -> Triple(1f + phase * 0.05f, 0f, -phase * 10f)
+        "FLOAT" -> Triple(1f, 0f, (phase - 0.5f) * 14f)
+        "WIGGLE" -> Triple(1f, (phase - 0.5f) * 14f, 0f)
+        "POP" -> Triple(0.92f + phase * 0.2f, 0f, 0f)
+        "SPIN" -> Triple(1f, phase * 360f, 0f)
+        else -> Triple(1f, 0f, 0f)
+    }
+}
+
+@Composable
+private fun rememberBlinkAlpha(animName: String): Float {
+    if (!animName.equals("BLINK", ignoreCase = true)) return 1f
+    val inf = rememberInfiniteTransition(label = "blink")
+    val a by inf.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.28f,
+        animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
+        label = "alpha"
+    )
+    return a
+}
+
+@Composable
+private fun rememberMotionTrackPhase(enabled: Boolean): Float {
+    if (!enabled) return 0f
+    val inf = rememberInfiniteTransition(label = "motion_track")
+    val p by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing), RepeatMode.Restart),
+        label = "mt_phase"
+    )
+    return p
+}
+
+@Composable
+fun AnimatedStickerStageItem(
+    sticker: StickerOverlay,
+    selected: Boolean,
+    stageW: Float,
+    stageH: Float,
+    onSelect: () -> Unit,
+    onUpdate: ((StickerOverlay) -> StickerOverlay) -> Unit
+) {
+    val (scaleAnim, rotAnim, yAnim) = rememberAnimFactors(sticker.animation.name)
+    val blinkAlpha = rememberBlinkAlpha(sticker.animation.name)
+    val trackPhase = rememberMotionTrackPhase(sticker.motionTrackEnabled)
+    val trackDx = if (sticker.motionTrackEnabled) sin(trackPhase * 2f * Math.PI.toFloat()) * stageW * 0.045f else 0f
+    val trackDy = if (sticker.motionTrackEnabled) cos(trackPhase * 2f * Math.PI.toFloat() * 1.5f) * stageH * 0.025f else 0f
+    val isBadge = sticker.kind == StickerKind.SOCIAL_BADGE
+    val xOff = (sticker.posX * stageW + trackDx - if (isBadge) 70f else 30f).roundToInt()
+    val yOff = (sticker.posY * stageH + trackDy - if (isBadge) 22f else 30f).roundToInt()
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(xOff, yOff) }
+            .graphicsLayer {
+                scaleX = sticker.scale * scaleAnim
+                scaleY = sticker.scale * scaleAnim
+                rotationZ = sticker.rotationDeg + rotAnim
+                translationY = yAnim
+                alpha = (sticker.opacity * blinkAlpha).coerceIn(0f, 1f)
+            }
+            .pointerInput(sticker.id, stageW, stageH) {
+                detectTransformGestures { _, pan, zoom, rotate ->
+                    onSelect()
+                    onUpdate { cur ->
+                        cur.copy(
+                            posX = (cur.posX + pan.x / stageW).coerceIn(0.06f, 0.94f),
+                            posY = (cur.posY + pan.y / stageH).coerceIn(0.06f, 0.94f),
+                            scale = (cur.scale * zoom).coerceIn(0.45f, 2.8f),
+                            rotationDeg = cur.rotationDeg + rotate
+                        )
+                    }
+                }
+            }
+            .clickable { onSelect() }
+            .then(
+                if (selected) Modifier.border(1.5.dp, Color(0xFF00F5FF), RoundedCornerShape(99.dp))
+                else Modifier
+            )
+    ) {
+        if (isBadge) {
+            val bg = parseColorSafe(sticker.badgeBgHex, Color(0xFFE50914))
+            val fg = parseColorSafe(sticker.badgeTextHex, Color.White)
+            Surface(
+                shape = RoundedCornerShape(99.dp),
+                color = bg,
+                border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.7f)),
+                shadowElevation = 6.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = badgeIconFor(sticker.emoji, sticker.badgePlatform),
+                        contentDescription = null,
+                        tint = fg,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = sticker.emoji,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.8.sp
+                        ),
+                        color = fg
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = sticker.emoji,
+                fontSize = 38.sp,
+                modifier = Modifier.padding(4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun AnimatedTextStageItem(
+    overlay: TextOverlay,
+    selected: Boolean,
+    stageW: Float,
+    stageH: Float,
+    onSelect: () -> Unit,
+    onUpdate: ((TextOverlay) -> TextOverlay) -> Unit
+) {
+    val (scaleAnim, rotAnim, yAnim) = rememberAnimFactors(overlay.animation)
+    val blinkAlpha = rememberBlinkAlpha(overlay.animation)
+    val trackPhase = rememberMotionTrackPhase(overlay.motionTrackEnabled)
+    val trackDx = if (overlay.motionTrackEnabled) sin(trackPhase * 2f * Math.PI.toFloat()) * stageW * 0.045f else 0f
+    val trackDy = if (overlay.motionTrackEnabled) cos(trackPhase * 2f * Math.PI.toFloat() * 1.5f) * stageH * 0.025f else 0f
+    val (baseFamily, weight) = fontStyleToCompose(overlay.fontStyle)
+    val customFam = remember(overlay.customFontPath) { CustomFontManager.resolveFontFamily(overlay.customFontPath) }
+    val family = customFam ?: baseFamily
+    val textColor = parseColorSafe(overlay.colorHex, Color.White)
+    val bgColor = parseColorSafe(overlay.bgColorHex, Color.Black)
+    val glow = overlay.animation.equals("Glow", ignoreCase = true)
+
+    Surface(
+        modifier = Modifier
+            .offset {
+                IntOffset(
+                    ((overlay.posX - 0.24f) * stageW + trackDx).roundToInt(),
+                    ((overlay.posY - 0.06f) * stageH + trackDy).roundToInt()
+                )
+            }
+            .graphicsLayer {
+                scaleX = overlay.scale * scaleAnim
+                scaleY = overlay.scale * scaleAnim
+                rotationZ = overlay.rotationDeg + rotAnim
+                translationY = yAnim
+                alpha = (overlay.opacity * blinkAlpha).coerceIn(0f, 1f)
+            }
+            .pointerInput(overlay.id, stageW, stageH) {
+                detectTransformGestures { _, pan, zoom, rotate ->
+                    onSelect()
+                    onUpdate { cur ->
+                        cur.copy(
+                            posX = (cur.posX + pan.x / stageW).coerceIn(0.08f, 0.92f),
+                            posY = (cur.posY + pan.y / stageH).coerceIn(0.08f, 0.92f),
+                            scale = (cur.scale * zoom).coerceIn(0.55f, 2.8f),
+                            rotationDeg = cur.rotationDeg + rotate
+                        )
+                    }
+                }
+            }
+            .clickable { onSelect() },
+        shape = RoundedCornerShape(10.dp),
+        color = if (overlay.pillEnabled) bgColor.copy(alpha = 0.86f) else Color.Transparent,
+        border = when {
+            selected -> BorderStroke(1.5.dp, Color(0xFF00F5FF))
+            overlay.outlineEnabled && overlay.pillEnabled -> BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
+            else -> null
+        }
+    ) {
+        Text(
+            text = overlay.text,
+            color = textColor,
+            style = TextStyle(
+                fontFamily = family,
+                fontWeight = weight,
+                fontSize = (overlay.fontSizeSp * 0.78f).coerceIn(13f, 34f).sp,
+                letterSpacing = if (overlay.fontStyle == TextFontStyle.CONDENSED) 1.2.sp else 0.sp,
+                shadow = when {
+                    glow -> Shadow(color = textColor.copy(alpha = 0.95f), offset = Offset.Zero, blurRadius = 18f)
+                    overlay.shadowEnabled || overlay.outlineEnabled -> Shadow(
+                        color = Color.Black.copy(alpha = 0.9f),
+                        offset = Offset(0f, 3f),
+                        blurRadius = if (overlay.outlineEnabled) 6f else 10f
+                    )
+                    else -> null
+                }
+            ),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+fun StickerPickerPanel(
+    stickers: List<StickerOverlay>,
+    selectedStickerId: String?,
+    onSelectSticker: (String?) -> Unit,
+    onAddSticker: (StickerOverlay) -> Unit,
+    onUpdateSticker: (String, (StickerOverlay) -> StickerOverlay) -> Unit,
+    onRemoveSticker: (String) -> Unit
+) {
+    var activeCategory by remember { mutableStateOf("social") }
+    val selected = stickers.firstOrNull { it.id == selectedStickerId }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Category chips
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            item {
+                FilterChip(
+                    selected = activeCategory == "social",
+                    onClick = { activeCategory = "social" },
+                    label = { Text("Social CTA") },
+                    modifier = Modifier.testTag("sticker_cat_social")
+                )
+            }
+            items(CreativePacks.emojiCategories) { cat ->
+                FilterChip(
+                    selected = activeCategory == cat.id,
+                    onClick = { activeCategory = cat.id },
+                    label = { Text(cat.label) }
+                )
+            }
+        }
+
+        // Picker strip
+        if (activeCategory == "social") {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(CreativePacks.socialBadges, key = { it.id }) { tpl ->
+                    SocialBadgePreviewChip(tpl) {
+                        val item = StickerOverlay(
+                            emoji = tpl.label,
+                            kind = StickerKind.SOCIAL_BADGE,
+                            badgeBgHex = tpl.bgHex,
+                            badgeTextHex = tpl.textHex,
+                            badgePlatform = tpl.platform,
+                            animation = tpl.defaultAnimation
+                        )
+                        onAddSticker(item)
+                        onSelectSticker(item.id)
+                    }
+                }
+            }
+        } else {
+            val cat = CreativePacks.emojiCategories.firstOrNull { it.id == activeCategory }
+                ?: CreativePacks.emojiCategories.first()
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(cat.emojis) { em ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                val item = StickerOverlay(
+                                    emoji = em,
+                                    kind = StickerKind.EMOJI,
+                                    animation = StickerAnimation.POP
+                                )
+                                onAddSticker(item)
+                                onSelectSticker(item.id)
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(em, fontSize = 24.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Active stickers strip
+        if (stickers.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(stickers, key = { it.id }) { st ->
+                    FilterChip(
+                        selected = st.id == selectedStickerId,
+                        onClick = { onSelectSticker(st.id) },
+                        label = { Text(if (st.kind == StickerKind.SOCIAL_BADGE) st.emoji else "${st.emoji} Sticker") },
+                        trailingIcon = {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "Remove sticker",
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(18.dp)
+                                    .clickable {
+                                        onRemoveSticker(st.id)
+                                        if (selectedStickerId == st.id) onSelectSticker(null)
+                                    }
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        // Selected sticker animation & transform controls
+        if (selected != null) {
+            Text("Animation", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(StickerAnimation.entries) { anim ->
+                    FilterChip(
+                        selected = selected.animation == anim,
+                        onClick = { onUpdateSticker(selected.id) { it.copy(animation = anim) } },
+                        label = { Text(anim.label) }
+                    )
+                }
+            }
+            StudioSliderRow(
+                label = "Size",
+                value = selected.scale,
+                valueRange = 0.5f..2.4f,
+                valueLabel = "%.1f×".format(selected.scale),
+                onValueChange = { v -> onUpdateSticker(selected.id) { it.copy(scale = v) } }
+            )
+            FilterChip(
+                selected = selected.motionTrackEnabled,
+                onClick = { onUpdateSticker(selected.id) { it.copy(motionTrackEnabled = !it.motionTrackEnabled) } },
+                label = { Text(if (selected.motionTrackEnabled) "Motion Track ON" else "Motion Track Subject") },
+                modifier = Modifier.testTag("sticker_motion_track_chip")
+            )
+            StudioSliderRow(
+                label = "Rotate",
+                value = selected.rotationDeg,
+                valueRange = -45f..45f,
+                valueLabel = "${selected.rotationDeg.roundToInt()}°",
+                onValueChange = { v -> onUpdateSticker(selected.id) { it.copy(rotationDeg = v) } }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SocialBadgePreviewChip(tpl: SocialBadgeTemplate, onClick: () -> Unit) {
+    val bg = parseColorSafe(tpl.bgHex, Color(0xFFE50914))
+    val fg = parseColorSafe(tpl.textHex, Color.White)
+    Surface(
+        shape = RoundedCornerShape(99.dp),
+        color = bg,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(99.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = badgeIconFor(tpl.label, tpl.platform),
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = tpl.label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 0.5.sp
+                ),
+                color = fg
+            )
+        }
+    }
+}
+
+@Composable
+fun TextStylePickerPanel(
+    overlays: List<TextOverlay>,
+    selectedTextId: String?,
+    onSelectText: (String?) -> Unit,
+    onAddText: (TextOverlay) -> Unit,
+    onUpdateText: (String, (TextOverlay) -> TextOverlay) -> Unit,
+    onRemoveText: (String) -> Unit,
+    showAutoCaption: Boolean = false,
+    aiLoading: Boolean = false,
+    onAutoCaptionClick: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    var draftText by remember { mutableStateOf("") }
+    var activePreset by remember { mutableStateOf(CreativePacks.textStylePresets.first()) }
+    var importedFonts by remember { mutableStateOf(CustomFontManager.listFonts(context)) }
+    val selected = overlays.firstOrNull { it.id == selectedTextId }
+
+    val fontPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            CustomFontManager.importFont(context, uri)
+                .onSuccess { imported ->
+                    importedFonts = CustomFontManager.listFonts(context)
+                    selected?.let { cur ->
+                        onUpdateText(cur.id) { it.copy(customFontPath = imported.path) }
+                    }
+                    Toast.makeText(context, "Imported font: ${imported.name}", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure {
+                    Toast.makeText(context, "Font import failed (pick a .ttf or .otf file)", Toast.LENGTH_SHORT).show()
+                }
+        }
+    }
+
+    fun applyPreset(preset: TextStylePreset) {
+        activePreset = preset
+        val target = selected
+        if (target != null) {
+            onUpdateText(target.id) { cur ->
+                cur.copy(
+                    fontStyle = preset.fontStyle,
+                    colorHex = preset.colorHex,
+                    bgColorHex = preset.bgColorHex,
+                    pillEnabled = preset.pillEnabled,
+                    outlineEnabled = preset.outlineEnabled,
+                    shadowEnabled = preset.shadowEnabled,
+                    animation = preset.animation
+                )
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = draftText,
+                onValueChange = { draftText = it },
+                placeholder = { Text("Type title, quote, or caption...") },
+                singleLine = true,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("styled_text_input")
+            )
+            Button(
+                onClick = {
+                    if (draftText.isNotBlank()) {
+                        val ov = TextOverlay(
+                            text = draftText.trim(),
+                            colorHex = activePreset.colorHex,
+                            bgColorHex = activePreset.bgColorHex,
+                            pillEnabled = activePreset.pillEnabled,
+                            fontStyle = activePreset.fontStyle,
+                            outlineEnabled = activePreset.outlineEnabled,
+                            shadowEnabled = activePreset.shadowEnabled,
+                            animation = activePreset.animation
+                        )
+                        onAddText(ov)
+                        onSelectText(ov.id)
+                        draftText = ""
+                    }
+                },
+                modifier = Modifier.testTag("styled_text_add_btn")
+            ) {
+                Text("Add")
+            }
+        }
+
+        // One-tap Text Style Presets
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("Text Styles", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (showAutoCaption) {
+                AiBadgeChip(
+                    label = "Auto Captions",
+                    loading = aiLoading,
+                    onClick = onAutoCaptionClick
+                )
+            }
+        }
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 2.dp)
+        ) {
+            items(CreativePacks.textStylePresets, key = { it.id }) { preset ->
+                val (fam, wt) = fontStyleToCompose(preset.fontStyle)
+                val isSel = activePreset.id == preset.id
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (preset.pillEnabled) parseColorSafe(preset.bgColorHex, Color(0xFF1A1A22)) else Color(0xFF1E1E26),
+                    border = BorderStroke(
+                        width = if (isSel) 2.dp else 1.dp,
+                        color = if (isSel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.2f)
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { applyPreset(preset) }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = preset.previewLabel,
+                            color = parseColorSafe(preset.colorHex, Color.White),
+                            style = TextStyle(fontFamily = fam, fontWeight = wt, fontSize = 13.sp)
+                        )
+                        Text(
+                            text = preset.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                            fontSize = 9.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        // Active text chips
+        if (overlays.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(overlays, key = { it.id }) { ov ->
+                    FilterChip(
+                        selected = ov.id == selectedTextId,
+                        onClick = { onSelectText(ov.id) },
+                        label = { Text(ov.text.take(18)) },
+                        trailingIcon = {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "Remove text",
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(18.dp)
+                                    .clickable {
+                                        onRemoveText(ov.id)
+                                        if (selectedTextId == ov.id) onSelectText(null)
+                                    }
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        // Detailed controls for selected text
+        if (selected != null) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(TextFontStyle.entries) { fs ->
+                    FilterChip(
+                        selected = selected.customFontPath == null && selected.fontStyle == fs,
+                        onClick = { onUpdateText(selected.id) { it.copy(fontStyle = fs, customFontPath = null) } },
+                        label = { Text(fs.label) }
+                    )
+                }
+                items(importedFonts, key = { it.path }) { imp: ImportedFont ->
+                    FilterChip(
+                        selected = selected.customFontPath == imp.path,
+                        onClick = { onUpdateText(selected.id) { it.copy(customFontPath = imp.path) } },
+                        label = { Text(imp.name) }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = false,
+                        onClick = { fontPicker.launch(arrayOf("font/*", "application/octet-stream")) },
+                        label = { Text("+ Import Font") },
+                        modifier = Modifier.testTag("import_font_btn")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = selected.pillEnabled,
+                    onClick = { onUpdateText(selected.id) { it.copy(pillEnabled = !it.pillEnabled) } },
+                    label = { Text("Box") }
+                )
+                FilterChip(
+                    selected = selected.outlineEnabled,
+                    onClick = { onUpdateText(selected.id) { it.copy(outlineEnabled = !it.outlineEnabled) } },
+                    label = { Text("Outline") }
+                )
+                FilterChip(
+                    selected = selected.shadowEnabled,
+                    onClick = { onUpdateText(selected.id) { it.copy(shadowEnabled = !it.shadowEnabled) } },
+                    label = { Text("Shadow") }
+                )
+                FilterChip(
+                    selected = selected.motionTrackEnabled,
+                    onClick = { onUpdateText(selected.id) { it.copy(motionTrackEnabled = !it.motionTrackEnabled) } },
+                    label = { Text(if (selected.motionTrackEnabled) "Track ON" else "Motion Track") },
+                    modifier = Modifier.testTag("text_motion_track_chip")
+                )
+            }
+
+            Text("Text Color", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(CreativePacks.textColorSwatches) { hex ->
+                    val c = parseColorSafe(hex)
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(c)
+                            .border(
+                                if (selected.colorHex.equals(hex, true)) 2.5.dp else 1.dp,
+                                if (selected.colorHex.equals(hex, true)) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f),
+                                CircleShape
+                            )
+                            .clickable { onUpdateText(selected.id) { it.copy(colorHex = hex) } }
+                    )
+                }
+            }
+
+            Text("Box Color", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(CreativePacks.textBgSwatches) { hex ->
+                    val c = parseColorSafe(hex)
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(c)
+                            .border(
+                                if (selected.bgColorHex.equals(hex, true)) 2.5.dp else 1.dp,
+                                if (selected.bgColorHex.equals(hex, true)) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f),
+                                RoundedCornerShape(7.dp)
+                            )
+                            .clickable { onUpdateText(selected.id) { it.copy(bgColorHex = hex, pillEnabled = true) } }
+                    )
+                }
+            }
+
+            Text("Animation", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(CreativePacks.textAnimations) { anim ->
+                    FilterChip(
+                        selected = selected.animation.equals(anim, true),
+                        onClick = { onUpdateText(selected.id) { it.copy(animation = anim) } },
+                        label = { Text(anim) }
+                    )
+                }
+            }
+
+            StudioSliderRow(
+                label = "Size",
+                value = selected.scale,
+                valueRange = 0.6f..2.2f,
+                valueLabel = "%.1f×".format(selected.scale),
+                onValueChange = { v -> onUpdateText(selected.id) { it.copy(scale = v) } }
+            )
+            StudioSliderRow(
+                label = "Rotate",
+                value = selected.rotationDeg,
+                valueRange = -35f..35f,
+                valueLabel = "${selected.rotationDeg.roundToInt()}°",
+                onValueChange = { v -> onUpdateText(selected.id) { it.copy(rotationDeg = v) } }
+            )
+            StudioSliderRow(
+                label = "Opacity",
+                value = selected.opacity,
+                valueRange = 0.2f..1f,
+                valueLabel = "${(selected.opacity * 100).roundToInt()}%",
+                onValueChange = { v -> onUpdateText(selected.id) { it.copy(opacity = v) } }
+            )
+        }
+    }
+}

@@ -1,0 +1,103 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidAdjustments(adj) {
+      return adj is map &&
+        adj.keys().size() <= 16 &&
+        (!('brightness' in adj) || (adj.brightness is number && adj.brightness >= -1.0 && adj.brightness <= 1.0)) &&
+        (!('contrast' in adj) || (adj.contrast is number && adj.contrast >= 0.0 && adj.contrast <= 2.5)) &&
+        (!('saturation' in adj) || (adj.saturation is number && adj.saturation >= 0.0 && adj.saturation <= 2.5)) &&
+        (!('warmth' in adj) || (adj.warmth is number && adj.warmth >= -1.0 && adj.warmth <= 1.0)) &&
+        (!('tint' in adj) || (adj.tint is number && adj.tint >= -1.0 && adj.tint <= 1.0)) &&
+        (!('exposure' in adj) || (adj.exposure is number && adj.exposure >= -2.0 && adj.exposure <= 2.0)) &&
+        (!('sharpness' in adj) || (adj.sharpness is number && adj.sharpness >= 0.0 && adj.sharpness <= 1.0)) &&
+        (!('vignette' in adj) || (adj.vignette is number && adj.vignette >= 0.0 && adj.vignette <= 1.0)) &&
+        (!('denoise' in adj) || (adj.denoise is number && adj.denoise >= 0.0 && adj.denoise <= 1.0)) &&
+        (!('fadeInMs' in adj) || (adj.fadeInMs is int && adj.fadeInMs >= 0 && adj.fadeInMs <= 10000)) &&
+        (!('fadeOutMs' in adj) || (adj.fadeOutMs is int && adj.fadeOutMs >= 0 && adj.fadeOutMs <= 10000)) &&
+        (!('stabilizeLevel' in adj) || (adj.stabilizeLevel is int && adj.stabilizeLevel >= 0 && adj.stabilizeLevel <= 3)) &&
+        (!('chromaEnabled' in adj) || adj.chromaEnabled is bool);
+    }
+
+    function isValidCloudProject(data, userId) {
+      return data.userId is string &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+        data.kind in ['VIDEO', 'PHOTO', 'AUDIO'] &&
+        data.aspectRatio is string && data.aspectRatio.size() >= 1 && data.aspectRatio.size() <= 20 &&
+        data.canvasStyle in ['BLUR', 'SOLID', 'GRADIENT'] &&
+        data.canvasColorHex is string && data.canvasColorHex.size() >= 4 && data.canvasColorHex.size() <= 10 &&
+        data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 86400000 &&
+        data.clipCount is int && data.clipCount >= 0 && data.clipCount <= 500 &&
+        data.audioTrackCount is int && data.audioTrackCount >= 0 && data.audioTrackCount <= 64 &&
+        data.filterId is string && data.filterId.size() >= 1 && data.filterId.size() <= 40 &&
+        data.exportResolution in ['720p', '1080p', '2K', '4K'] &&
+        data.exportFps is int && data.exportFps >= 12 && data.exportFps <= 240 &&
+        data.exportBitrateMbps is int && data.exportBitrateMbps >= 1 && data.exportBitrateMbps <= 120 &&
+        (!('adjustments' in data) || isValidAdjustments(data.adjustments)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/projects/{projectId} {
+      allow get: if isOwner(userId) && isValidId(projectId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(projectId) &&
+        incoming().keys().hasAll([
+          'userId', 'title', 'kind', 'aspectRatio', 'canvasStyle',
+          'canvasColorHex', 'durationMs', 'clipCount', 'audioTrackCount',
+          'filterId', 'exportResolution', 'exportFps', 'exportBitrateMbps',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'title', 'kind', 'aspectRatio', 'canvasStyle',
+          'canvasColorHex', 'durationMs', 'clipCount', 'audioTrackCount',
+          'filterId', 'exportResolution', 'exportFps', 'exportBitrateMbps',
+          'adjustments', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidCloudProject(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(projectId) &&
+        isValidCloudProject(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'kind', 'aspectRatio', 'canvasStyle', 'canvasColorHex',
+          'durationMs', 'clipCount', 'audioTrackCount', 'filterId',
+          'exportResolution', 'exportFps', 'exportBitrateMbps',
+          'adjustments', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(projectId);
+    }
+  }
+}

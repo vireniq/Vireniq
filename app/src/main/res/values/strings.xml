@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">Vreniq</string>
+    <string name="brand_full">Vreniq Studio</string>
+    <string name="tagline">Shoot, cut, mix, and enhance in 4K</string>
+    <string name="tab_studio">Studio</string>
+    <string name="tab_video">Video</string>
+    <string name="tab_camera">Camera</string>
+    <string name="tab_photo">Photo</string>
+    <string name="tab_music">Music</string>
+    <string name="tab_ai">AI</string>
+    <string name="tab_player">Vreniq Player</string>
+    <string name="tab_media_hub">Media Hub</string>
+    <string name="tab_audio_player">PowerAudio</string>
+    <string name="tab_converter">Converter</string>
+    <string name="tab_cloud">Cloud</string>
+    <string name="action_export">Export</string>
+    <string name="action_sign_in_google">Sign in with Google</string>
+    <string name="action_sign_out">Sign out</string>
+    <string name="action_sync_now">Sync Now</string>
+    <string name="action_ai_enhance">AI Enhance</string>
+    <string name="cloud_backup_note">Timelines, filters, and mixes back up securely to your Google account. Raw media files stay private on your device.</string>
+    <string name="empty_projects_title">Your studio is ready</string>
+    <string name="empty_projects_subtitle">Start a multi-layer video, open the pro camera, enhance a photo, or extract music.</string>
+</resources>

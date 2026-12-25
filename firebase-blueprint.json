@@ -1,0 +1,50 @@
+{
+  "entities": {
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "Metadata and editing recipe backed up to cloud for a Vreniq video, photo, or audio studio project (no raw media binaries stored in Firestore).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID matching path userId" },
+        "title": { "type": "string", "description": "User-facing project title (1..80 chars)" },
+        "kind": { "type": "string", "enum": ["VIDEO", "PHOTO", "AUDIO"], "description": "Studio project type" },
+        "aspectRatio": { "type": "string", "description": "Canvas aspect ratio preset such as 9:16, 16:9, 1:1, 4:5" },
+        "canvasStyle": { "type": "string", "enum": ["BLUR", "SOLID", "GRADIENT"], "description": "Background canvas style" },
+        "canvasColorHex": { "type": "string", "description": "Hex background color (#RRGGBB)" },
+        "durationMs": { "type": "integer", "description": "Timeline duration in milliseconds" },
+        "clipCount": { "type": "integer", "description": "Number of media/overlay clips in project" },
+        "audioTrackCount": { "type": "integer", "description": "Number of audio tracks in project" },
+        "filterId": { "type": "string", "description": "Selected color filter preset ID" },
+        "exportResolution": { "type": "string", "enum": ["720p", "1080p", "2K", "4K"], "description": "Preferred export resolution" },
+        "exportFps": { "type": "integer", "description": "Preferred export frame rate (24, 30, 60, 120)" },
+        "exportBitrateMbps": { "type": "integer", "description": "Preferred export video bitrate in Mbps" },
+        "adjustments": { "type": "object", "description": "Normalized color grade, chroma key, fade, and stabilization recipe map" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": [
+        "userId",
+        "title",
+        "kind",
+        "aspectRatio",
+        "canvasStyle",
+        "canvasColorHex",
+        "durationMs",
+        "clipCount",
+        "audioTrackCount",
+        "filterId",
+        "exportResolution",
+        "exportFps",
+        "exportBitrateMbps",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/CloudProject" },
+      "description": "User-scoped Vreniq project backups isolated strictly to authenticated owner."
+    }
+  }
+}

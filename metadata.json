@@ -1,0 +1,6 @@
+{
+  "name": "Vreniq",
+  "description": "All-in-one video, photo, and music editor with multi-layer timeline, chroma key, audio mixing, AI quality enhancer, 4K export, dual dark/light themes, offline editing, and optional Google cloud backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
