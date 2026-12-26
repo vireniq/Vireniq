@@ -17,14 +17,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.MovieCreation
-import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.MovieCreation
-import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -90,9 +91,9 @@ private data class NavDest(
 
 private val primaryDests = listOf(
     NavDest(StudioTab.HOME, "Studio", Icons.Rounded.Home, Icons.Outlined.Home),
-    NavDest(StudioTab.VIDEO, "Video", Icons.Rounded.MovieCreation, Icons.Outlined.MovieCreation),
+    NavDest(StudioTab.PLAYER, "Player", Icons.Rounded.PlayCircle, Icons.Outlined.PlayCircle),
     NavDest(StudioTab.CAMERA, "Camera", Icons.Rounded.CameraAlt, Icons.Outlined.CameraAlt),
-    NavDest(StudioTab.PHOTO, "Photo", Icons.Rounded.PhotoLibrary, Icons.Outlined.PhotoLibrary),
+    NavDest(StudioTab.AUDIO_PLAYER, "Audio", Icons.Rounded.Headphones, Icons.Outlined.Headphones),
     NavDest(StudioTab.AI, "AI", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome)
 )
 
@@ -176,10 +177,14 @@ private fun VreniqApp(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Back navigation returns secondary tabs to Studio Home cleanly (or Player back to Media Hub)
+    // Back navigation returns secondary tabs to Studio Home cleanly (or Players back to caller tab)
     BackHandler(enabled = activeTab != StudioTab.HOME) {
         studioVm.flushCurrentDraftNow()
-        val target = if (activeTab == StudioTab.PLAYER) playerReturnTab else StudioTab.HOME
+        val target = if (activeTab == StudioTab.PLAYER || activeTab == StudioTab.AUDIO_PLAYER) {
+            playerReturnTab
+        } else {
+            StudioTab.HOME
+        }
         studioVm.selectTab(target)
     }
 
@@ -229,7 +234,17 @@ private fun VreniqApp(
                                 val selected = activeTab == dest.tab
                                 NavigationBarItem(
                                     selected = selected,
-                                    onClick = { studioVm.selectTab(dest.tab) },
+                                    onClick = {
+                                        if ((dest.tab == StudioTab.PLAYER || dest.tab == StudioTab.AUDIO_PLAYER) &&
+                                            activeTab != dest.tab
+                                        ) {
+                                            playerReturnTab = if (
+                                                activeTab != StudioTab.PLAYER &&
+                                                activeTab != StudioTab.AUDIO_PLAYER
+                                            ) activeTab else StudioTab.HOME
+                                        }
+                                        studioVm.selectTab(dest.tab)
+                                    },
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
@@ -237,7 +252,15 @@ private fun VreniqApp(
                                             modifier = Modifier.size(22.dp)
                                         )
                                     },
-                                    label = { Text(dest.label, style = MaterialTheme.typography.labelMedium) },
+                                    label = {
+                                        Text(
+                                            text = dest.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
                                     modifier = Modifier.testTag("nav_${dest.tab.name.lowercase()}")
                                 )
                             }
@@ -259,14 +282,32 @@ private fun VreniqApp(
                                 val selected = activeTab == dest.tab
                                 NavigationRailItem(
                                     selected = selected,
-                                    onClick = { studioVm.selectTab(dest.tab) },
+                                    onClick = {
+                                        if ((dest.tab == StudioTab.PLAYER || dest.tab == StudioTab.AUDIO_PLAYER) &&
+                                            activeTab != dest.tab
+                                        ) {
+                                            playerReturnTab = if (
+                                                activeTab != StudioTab.PLAYER &&
+                                                activeTab != StudioTab.AUDIO_PLAYER
+                                            ) activeTab else StudioTab.HOME
+                                        }
+                                        studioVm.selectTab(dest.tab)
+                                    },
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
                                             contentDescription = dest.label
                                         )
                                     },
-                                    label = { Text(dest.label) }
+                                    label = {
+                                        Text(
+                                            text = dest.label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("rail_${dest.tab.name.lowercase()}")
                                 )
                             }
                         }
@@ -296,7 +337,10 @@ private fun VreniqApp(
                                     studioVm.selectTab(StudioTab.PLAYER)
                                 },
                                 onOpenMediaHub = { studioVm.selectTab(StudioTab.MEDIA_HUB) },
-                                onOpenAudioPlayer = { studioVm.selectTab(StudioTab.AUDIO_PLAYER) },
+                                onOpenAudioPlayer = {
+                                    playerReturnTab = StudioTab.HOME
+                                    studioVm.selectTab(StudioTab.AUDIO_PLAYER)
+                                },
                                 onOpenConverter = {
                                     converterInitialVideoUri = null
                                     studioVm.selectTab(StudioTab.CONVERTER)
@@ -557,7 +601,7 @@ private fun VreniqApp(
                             )
 
                             StudioTab.AUDIO_PLAYER -> ProAudioPlayerScreen(
-                                onBack = { studioVm.selectTab(StudioTab.HOME) },
+                                onBack = { studioVm.selectTab(playerReturnTab) },
                                 onSendToMusicMixer = { uri ->
                                     studioVm.createNewProject(ProjectKind.AUDIO)
                                     studioVm.importAudioUri(uri, "Player Track")
@@ -573,7 +617,10 @@ private fun VreniqApp(
                                     playerReturnTab = StudioTab.MEDIA_HUB
                                     studioVm.selectTab(StudioTab.PLAYER)
                                 },
-                                onOpenAudioPlayer = { studioVm.selectTab(StudioTab.AUDIO_PLAYER) }
+                                onOpenAudioPlayer = {
+                                    playerReturnTab = StudioTab.CONVERTER
+                                    studioVm.selectTab(StudioTab.AUDIO_PLAYER)
+                                }
                             )
 
                             StudioTab.AI -> AiStudioScreen(
