@@ -16,6 +16,7 @@ import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -188,10 +189,24 @@ fun ProVideoPlayerScreen(
     val scope = rememberCoroutineScope()
 
     var videoUri by remember(initialVideoUri) { mutableStateOf(initialVideoUri) }
+    var activeQueue by remember(videoQueue) { mutableStateOf(videoQueue) }
+    var activeQueueIdx by remember(currentQueueIndex) { mutableIntStateOf(currentQueueIndex) }
+    var openedFromBrowser by remember { mutableStateOf(false) }
+    var hasVideoPerm by remember { mutableStateOf(hasVideoReadPermission(context)) }
+    val videoPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasVideoPerm = granted
+    }
     var externalAudioUri by remember { mutableStateOf<Uri?>(null) }
     var externalSubtitleUri by remember { mutableStateOf<Uri?>(null) }
     var decoderMode by remember { mutableStateOf(PlayerDecoderMode.HW_PLUS) }
     var resizeMode by remember { mutableStateOf(PlayerResizeMode.FIT) }
+
+    BackHandler(enabled = videoUri != null && openedFromBrowser) {
+        videoUri = null
+        openedFromBrowser = false
+    }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
@@ -588,78 +603,31 @@ fun ProVideoPlayerScreen(
             .background(Color.Black)
     ) {
         if (videoUri == null) {
-            // Empty picker landing inside immersive player
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("mx_back_btn")) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text("Vreniq Video Player", style = MaterialTheme.typography.titleLarge, color = Color.White)
-                }
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0xFF00C2FF).copy(alpha = 0.16f),
-                        border = BorderStroke(1.5.dp, Color(0xFF00C2FF)),
-                        modifier = Modifier.size(88.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.VideoLibrary, null, tint = Color(0xFF00C2FF), modifier = Modifier.size(42.dp))
-                        }
-                    }
-                    Text(
-                        "Cinema-Grade Local Player",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        "HW / HW+ / SW decoders • Multi-Audio tracks • Subtitles • Fit / Stretch screen • Brightness, Volume & 10s gestures",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.72f),
-                        textAlign = TextAlign.Center
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(
-                            onClick = { galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C2FF), contentColor = Color.Black),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.testTag("mx_pick_gallery_btn")
-                        ) {
-                            Icon(Icons.Rounded.VideoLibrary, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Gallery", fontWeight = FontWeight.Bold)
-                        }
-                        OutlinedButton(
-                            onClick = { filePicker.launch(arrayOf("video/*")) },
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.testTag("mx_pick_file_btn")
-                        ) {
-                            Icon(Icons.Rounded.FolderOpen, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Files / MKV", color = Color.White)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-            }
+            DeviceVideoBrowserScreen(
+                hasPermission = hasVideoPerm,
+                decoderMode = decoderMode,
+                resizeMode = resizeMode,
+                onRequestPermission = { videoPermLauncher.launch(requiredVideoPermission()) },
+                onOpenGalleryPicker = {
+                    galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                },
+                onOpenFilesPicker = { filePicker.launch(arrayOf("video/*")) },
+                onDecoderChange = { decoderMode = it },
+                onResizeChange = { resizeMode = it },
+                onPlayVideo = { uri, queue, idx ->
+                    videoUri = uri
+                    activeQueue = queue
+                    activeQueueIdx = idx
+                    openedFromBrowser = true
+                    externalAudioUri = null
+                    externalSubtitleUri = null
+                    resumePosMs = 0L
+                    resumePlay = true
+                    loopAMs = -1L
+                    loopBMs = -1L
+                },
+                onBack = onBack
+            )
         } else {
             // Video Surface (TextureView layout so pinch-to-zoom scales reliably across all devices)
             AndroidView(
@@ -981,7 +949,17 @@ fun ProVideoPlayerScreen(
                                 .align(Alignment.TopCenter),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = onBack, modifier = Modifier.testTag("mx_back_btn")) {
+                            IconButton(
+                                onClick = {
+                                    if (openedFromBrowser) {
+                                        videoUri = null
+                                        openedFromBrowser = false
+                                    } else {
+                                        onBack()
+                                    }
+                                },
+                                modifier = Modifier.testTag("mx_back_btn")
+                            ) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
                             }
                             Text(
@@ -1073,26 +1051,27 @@ fun ProVideoPlayerScreen(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (videoQueue.size > 1 && currentQueueIndex >= 0) {
+                                if (activeQueue.size > 1 && activeQueueIdx >= 0) {
                                     IconButton(
-                                        enabled = currentQueueIndex > 0,
+                                        enabled = activeQueueIdx > 0,
                                         onClick = {
-                                            val prevIdx = (currentQueueIndex - 1).coerceAtLeast(0)
-                                            videoUri = videoQueue[prevIdx]
+                                            val prevIdx = (activeQueueIdx - 1).coerceAtLeast(0)
+                                            activeQueueIdx = prevIdx
+                                            videoUri = activeQueue[prevIdx]
                                             externalAudioUri = null
                                             externalSubtitleUri = null
                                             resumePosMs = 0L
                                             resumePlay = true
                                             loopAMs = -1L
                                             loopBMs = -1L
-                                            onQueueIndexChange(prevIdx)
+                                            if (!openedFromBrowser) onQueueIndexChange(prevIdx)
                                         },
                                         modifier = Modifier.testTag("mx_prev_video_btn")
                                     ) {
                                         Icon(
                                             Icons.Rounded.SkipPrevious,
                                             "Previous video",
-                                            tint = if (currentQueueIndex > 0) Color.White else Color.White.copy(alpha = 0.3f),
+                                            tint = if (activeQueueIdx > 0) Color.White else Color.White.copy(alpha = 0.3f),
                                             modifier = Modifier.size(30.dp)
                                         )
                                     }
@@ -1129,27 +1108,28 @@ fun ProVideoPlayerScreen(
                                 ) {
                                     Icon(Icons.Rounded.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
                                 }
-                                if (videoQueue.size > 1 && currentQueueIndex >= 0) {
+                                if (activeQueue.size > 1 && activeQueueIdx >= 0) {
                                     Spacer(Modifier.width(4.dp))
                                     IconButton(
-                                        enabled = currentQueueIndex < videoQueue.lastIndex,
+                                        enabled = activeQueueIdx < activeQueue.lastIndex,
                                         onClick = {
-                                            val nextIdx = (currentQueueIndex + 1).coerceAtMost(videoQueue.lastIndex)
-                                            videoUri = videoQueue[nextIdx]
+                                            val nextIdx = (activeQueueIdx + 1).coerceAtMost(activeQueue.lastIndex)
+                                            activeQueueIdx = nextIdx
+                                            videoUri = activeQueue[nextIdx]
                                             externalAudioUri = null
                                             externalSubtitleUri = null
                                             resumePosMs = 0L
                                             resumePlay = true
                                             loopAMs = -1L
                                             loopBMs = -1L
-                                            onQueueIndexChange(nextIdx)
+                                            if (!openedFromBrowser) onQueueIndexChange(nextIdx)
                                         },
                                         modifier = Modifier.testTag("mx_next_video_btn")
                                     ) {
                                         Icon(
                                             Icons.Rounded.SkipNext,
                                             "Next video",
-                                            tint = if (currentQueueIndex < videoQueue.lastIndex) Color.White else Color.White.copy(alpha = 0.3f),
+                                            tint = if (activeQueueIdx < activeQueue.lastIndex) Color.White else Color.White.copy(alpha = 0.3f),
                                             modifier = Modifier.size(30.dp)
                                         )
                                     }

@@ -9,6 +9,8 @@
     <!-- Dangerous permissions requested at runtime ONLY when using Camera / Voice features -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 
     <!-- Optional hardware features so app remains installable on all devices -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />

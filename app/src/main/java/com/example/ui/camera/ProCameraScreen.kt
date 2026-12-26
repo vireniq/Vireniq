@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ConcurrentCamera
 import androidx.camera.core.DynamicRange
@@ -24,6 +25,8 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import android.view.ScaleGestureDetector
 import androidx.camera.video.ExperimentalPersistentRecording
@@ -240,19 +243,12 @@ fun ProCameraScreen(
 
     // Cinematic Focus & Auto Subject Tracking (works in BOTH Photo and Video/Slo-Mo!)
     var focusModeEnabled by remember { mutableStateOf(false) }
-    var autoSubjectFocus by remember { mutableStateOf(true) }
-    var detectedSubjectLabel by remember { mutableStateOf("Subject") }
-    var portraitBlur by remember { mutableFloatStateOf(0.55f) }
-    var subjectTrackingBox by remember { mutableStateOf(true) }
+    var portraitBlur by remember { mutableFloatStateOf(0.45f) }
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
     var focusNormX by remember { mutableFloatStateOf(0.5f) }
     var focusNormY by remember { mutableFloatStateOf(0.45f) }
-    var focusZoneWidth by remember { mutableFloatStateOf(1.0f) } // 0.72=Tight, 1.0=Plane (iPhone-style), 1.38=Wide
     var focusLocked by remember { mutableStateOf(false) }
-    var lastAutoFocusMs by remember { mutableStateOf(0L) }
-    var lastAfTargetX by remember { mutableFloatStateOf(0.5f) }
-    var lastAfTargetY by remember { mutableFloatStateOf(0.45f) }
-    var blurredBgBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var hardwareBokehActive by remember { mutableStateOf(false) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val isFocusActive = mode == CameraMode.PORTRAIT || focusModeEnabled
 
@@ -317,6 +313,7 @@ fun ProCameraScreen(
     var activeVideoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var currentRecording by remember { mutableStateOf<Recording?>(null) }
     var dualStatusNote by remember { mutableStateOf<String?>(null) }
+    var dualHardwareActive by remember { mutableStateOf(false) }
 
     val primaryPreviewView = remember {
         PreviewView(context).apply {
@@ -360,28 +357,13 @@ fun ProCameraScreen(
         }
     }
 
-    // Lightweight live background-only bokeh frame sampler (Photo + Video/Slo-Mo preview)
-    LaunchedEffect(isFocusActive, portraitBlur, mode, hasCameraPerm) {
-        if (!hasCameraPerm || !isFocusActive || portraitBlur <= 0.08f || mode == CameraMode.DUAL) {
-            blurredBgBitmap = null
-            return@LaunchedEffect
-        }
-        while (true) {
-            val frame = primaryPreviewView.bitmap
-            if (frame != null && frame.width > 0 && frame.height > 0) {
-                val scale = (0.09f + (1f - portraitBlur.coerceIn(0f, 1f)) * 0.16f).coerceIn(0.05f, 0.24f)
-                val soft = withContext(Dispatchers.Default) {
-                    runCatching {
-                        val tw = (frame.width * scale).toInt().coerceAtLeast(10)
-                        val th = (frame.height * scale).toInt().coerceAtLeast(10)
-                        Bitmap.createScaledBitmap(frame, tw, th, true)
-                    }.getOrNull()
-                }
-                if (soft != null) {
-                    blurredBgBitmap = soft
-                }
+    // Auto-hide transient tap-to-focus ring & exposure slider after idle (unless AE/AF locked)
+    LaunchedEffect(focusTapOffset, lastTapInteractionMs, exposureLocked, focusLocked) {
+        if (focusTapOffset != null && !exposureLocked && !focusLocked) {
+            delay(2200L)
+            if (System.currentTimeMillis() - lastTapInteractionMs >= 2100L) {
+                focusTapOffset = null
             }
-            delay(115L)
         }
     }
 
@@ -697,13 +679,13 @@ fun ProCameraScreen(
                                                     val cropped = Bitmap.createBitmap(processed, cx, cy, cw, ch)
                                                     processed = Bitmap.createScaledBitmap(cropped, processed.width, processed.height, true)
                                                 }
-                                                if ((mode == CameraMode.PORTRAIT || focusModeEnabled) && portraitBlur > 0.08f) {
+                                                if (!hardwareBokehActive && (mode == CameraMode.PORTRAIT || focusModeEnabled) && portraitBlur > 0.08f) {
                                                     processed = ColorGradingEngine.applyPortraitBokeh(
                                                         source = processed,
                                                         blurAmount = portraitBlur,
                                                         focusX = if (useFrontCamera && mirrorSelfie) 1f - focusNormX else focusNormX,
                                                         focusY = focusNormY,
-                                                        subjectWidth = focusZoneWidth
+                                                        subjectWidth = 1.0f
                                                     )
                                                 }
                                             if (selectedFilterId != "normal") {
@@ -778,7 +760,7 @@ fun ProCameraScreen(
     // Bind CameraX whenever config changes (reuses activeVideoCapture when recording so Front<->Back flip is seamless!)
     LaunchedEffect(
         hasCameraPerm, mode, useFrontCamera, selectedFps, selectedRes,
-        handGestureEnabled, isFocusActive, autoSubjectFocus, dualSwapFrontPrimary, proShutterIdx, proIso, proEv, proWb, proFocusDist
+        handGestureEnabled, dualSwapFrontPrimary, proShutterIdx, proIso, proEv, proWb, proFocusDist
     ) {
         if (!hasCameraPerm) return@LaunchedEffect
         val future = ProcessCameraProvider.getInstance(context)
@@ -787,6 +769,8 @@ fun ProCameraScreen(
                 val provider = future.get()
                 provider.unbindAll()
                 dualStatusNote = null
+                dualHardwareActive = false
+                hardwareBokehActive = false
 
                 val targetFps = if (mode == CameraMode.SLOMO) {
                     if (cameraSpecs.supports120FpsSlowMo) 120 else 60
@@ -794,7 +778,11 @@ fun ProCameraScreen(
 
                 val previewBuilder = Preview.Builder()
                 val ext = Camera2Interop.Extender(previewBuilder)
-                ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(targetFps.coerceAtMost(60), targetFps.coerceAtMost(60)))
+                if (targetFps >= 60) {
+                    ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 60))
+                } else if (mode == CameraMode.VIDEO || mode == CameraMode.TIMELAPSE) {
+                    ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(15, targetFps.coerceAtMost(30)))
+                }
                 if (mode == CameraMode.NIGHT) {
                     ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, 2)
                 }
@@ -826,7 +814,7 @@ fun ProCameraScreen(
                 val ic = ImageCapture.Builder()
                     .setFlashMode(if (flashTorchMode == FlashTorchMode.AUTO) ImageCapture.FLASH_MODE_AUTO else ImageCapture.FLASH_MODE_OFF)
                     .setCaptureMode(
-                        if (mode == CameraMode.NIGHT || mode == CameraMode.PORTRAIT) {
+                        if (mode == CameraMode.PHOTO || mode == CameraMode.NIGHT || mode == CameraMode.PORTRAIT) {
                             ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
                         } else {
                             ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
@@ -881,35 +869,12 @@ fun ProCameraScreen(
                     groupBuilder.addUseCase(vc)
                 }
 
-                val trackSubjects = isFocusActive && autoSubjectFocus && !focusLocked && mode != CameraMode.DUAL
-                if (handGestureEnabled || trackSubjects) {
+                if (handGestureEnabled && mode != CameraMode.DUAL) {
                     val analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build().also {
-                            val analyzer: ImageAnalysis.Analyzer = if (trackSubjects) {
-                                CameraCapabilities.SubjectFocusAnalyzer { det ->
-                                    val mx = if (useFront) 1f - det.centerX else det.centerX
-                                    focusNormX = mx
-                                    focusNormY = det.centerY
-                                    focusZoneWidth = det.zoneWidth
-                                    detectedSubjectLabel = det.label
-                                    val now = System.currentTimeMillis()
-                                    val moved = kotlin.math.abs(mx - lastAfTargetX) > 0.07f ||
-                                        kotlin.math.abs(det.centerY - lastAfTargetY) > 0.07f
-                                    if (moved && now - lastAutoFocusMs > 900L && primaryPreviewView.width > 0) {
-                                        lastAutoFocusMs = now
-                                        lastAfTargetX = mx
-                                        lastAfTargetY = det.centerY
-                                        val pt = primaryPreviewView.meteringPointFactory.createPoint(
-                                            mx * primaryPreviewView.width,
-                                            det.centerY * primaryPreviewView.height
-                                        )
-                                        activeCamera?.cameraControl?.startFocusAndMetering(
-                                            FocusMeteringAction.Builder(pt).build()
-                                        )
-                                    }
-                                }
-                            } else {
+                            it.setAnalyzer(
+                                analysisExecutor,
                                 CameraCapabilities.HandGestureAnalyzer {
                                     scope.launch {
                                         for (t in 3 downTo 1) {
@@ -920,47 +885,78 @@ fun ProCameraScreen(
                                         triggerCapture()
                                     }
                                 }
-                            }
-                            it.setAnalyzer(analysisExecutor, analyzer)
+                            )
                         }
                     groupBuilder.addUseCase(analysis)
                 }
 
-                // Dual Concurrent Front + Back camera binding when supported
-                if (mode == CameraMode.DUAL && cameraSpecs.supportsDualConcurrent && provider.availableConcurrentCameraInfos.isNotEmpty()) {
+                // Helper to resolve CameraX hardware extensions (real Portrait Bokeh / Night) safely
+                val extSelector = if (mode == CameraMode.PORTRAIT || mode == CameraMode.NIGHT) {
                     try {
-                        val backSelector = CameraSelector.DEFAULT_BACK_CAMERA
-                        val frontSelector = CameraSelector.DEFAULT_FRONT_CAMERA
-                        val secondaryPreview = Preview.Builder().build().also {
-                            it.setSurfaceProvider(secondaryPreviewView.surfaceProvider)
+                        val extMgr = ExtensionsManager.getInstanceAsync(context, provider).get()
+                        val extMode = if (mode == CameraMode.PORTRAIT) ExtensionMode.BOKEH else ExtensionMode.NIGHT
+                        if (extMgr.isExtensionAvailable(primarySelector, extMode)) {
+                            if (mode == CameraMode.PORTRAIT) hardwareBokehActive = true
+                            extMgr.getExtensionEnabledCameraSelector(primarySelector, extMode)
+                        } else {
+                            primarySelector
                         }
-                        val firstSel = if (dualSwapFrontPrimary) frontSelector else backSelector
-                        val secondSel = if (dualSwapFrontPrimary) backSelector else frontSelector
-                        val primaryGroupBuilder = UseCaseGroup.Builder().addUseCase(preview)
-                        if (vc != null) {
-                            primaryGroupBuilder.addUseCase(vc)
-                        }
-                        val singleCfg = ConcurrentCamera.SingleCameraConfig(
-                            firstSel,
-                            primaryGroupBuilder.build(),
-                            lifecycleOwner
-                        )
-                        val secondCfg = ConcurrentCamera.SingleCameraConfig(
-                            secondSel,
-                            UseCaseGroup.Builder().addUseCase(secondaryPreview).build(),
-                            lifecycleOwner
-                        )
-                        val cc = provider.bindToLifecycle(listOf(singleCfg, secondCfg))
-                        activeCamera = cc.cameras.firstOrNull()
                     } catch (_: Exception) {
-                        dualStatusNote = "Hardware dual preview unavailable — showing primary feed + layout preview"
+                        primarySelector
+                    }
+                } else {
+                    primarySelector
+                }
+
+                // Dual Concurrent Front + Back camera binding using real device pair from availableConcurrentCameraInfos
+                if (mode == CameraMode.DUAL) {
+                    var boundDual = false
+                    try {
+                        val pair = provider.availableConcurrentCameraInfos.firstOrNull { infos ->
+                            val hasBack = infos.any { it.lensFacing == CameraSelector.LENS_FACING_BACK }
+                            val hasFront = infos.any { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
+                            hasBack && hasFront
+                        }
+                        if (pair != null) {
+                            val backInfo = pair.first { it.lensFacing == CameraSelector.LENS_FACING_BACK }
+                            val frontInfo = pair.first { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
+                            fun selectorFor(target: CameraInfo): CameraSelector =
+                                CameraSelector.Builder()
+                                    .addCameraFilter { list -> list.filter { it == target } }
+                                    .build()
+                            val firstSel = selectorFor(if (dualSwapFrontPrimary) frontInfo else backInfo)
+                            val secondSel = selectorFor(if (dualSwapFrontPrimary) backInfo else frontInfo)
+                            val secondaryPreview = Preview.Builder().build().also {
+                                it.setSurfaceProvider(secondaryPreviewView.surfaceProvider)
+                            }
+                            val primaryGroupBuilder = UseCaseGroup.Builder().addUseCase(preview)
+                            if (vc != null) {
+                                primaryGroupBuilder.addUseCase(vc)
+                            }
+                            val singleCfg = ConcurrentCamera.SingleCameraConfig(
+                                firstSel,
+                                primaryGroupBuilder.build(),
+                                lifecycleOwner
+                            )
+                            val secondCfg = ConcurrentCamera.SingleCameraConfig(
+                                secondSel,
+                                UseCaseGroup.Builder().addUseCase(secondaryPreview).build(),
+                                lifecycleOwner
+                            )
+                            val cc = provider.bindToLifecycle(listOf(singleCfg, secondCfg))
+                            activeCamera = cc.cameras.firstOrNull()
+                            dualHardwareActive = true
+                            boundDual = true
+                        }
+                    } catch (_: Exception) {
+                        dualHardwareActive = false
+                    }
+                    if (!boundDual) {
+                        dualStatusNote = "Dual camera stream isn't supported by this phone's camera hardware"
                         activeCamera = provider.bindToLifecycle(lifecycleOwner, primarySelector, groupBuilder.build())
                     }
                 } else {
-                    if (mode == CameraMode.DUAL && !cameraSpecs.supportsDualConcurrent) {
-                        dualStatusNote = "Single-stream device — layout ready, dual hardware requires supported phone"
-                    }
-                    activeCamera = provider.bindToLifecycle(lifecycleOwner, primarySelector, groupBuilder.build())
+                    activeCamera = provider.bindToLifecycle(lifecycleOwner, extSelector, groupBuilder.build())
                 }
 
                 // Sync device hardware zoom limits & exposure compensation limits
@@ -1045,7 +1041,7 @@ fun ProCameraScreen(
                 .clip(RoundedCornerShape(if (ratioVal > 0f) 18.dp else 0.dp))
                 .onSizeChanged { viewportSize = it }
         ) {
-            if (mode == CameraMode.DUAL) {
+            if (mode == CameraMode.DUAL && dualHardwareActive) {
                 DualCameraViewport(
                     layout = dualLayout,
                     primaryView = primaryPreviewView,
@@ -1079,10 +1075,6 @@ fun ProCameraScreen(
                                     focusNormY = (event.y / vh).coerceIn(0.12f, 0.88f)
                                     showExposureSlider = true
                                     lastTapInteractionMs = System.currentTimeMillis()
-                                    if (isFocusActive) {
-                                        autoSubjectFocus = false
-                                        detectedSubjectLabel = "Manual"
-                                    }
                                     val point = meteringPointFactory.createPoint(event.x, event.y)
                                     val builder = FocusMeteringAction.Builder(point)
                                     if (focusLocked || exposureLocked) {
@@ -1104,48 +1096,14 @@ fun ProCameraScreen(
                 )
             }
 
-            // Live iPhone-style Cinematic Background-Only Bokeh Layer (keeps tapped subject + nearby same-depth plane sharp)
-            val liveBlur = blurredBgBitmap
-            if (isFocusActive && portraitBlur > 0.08f && mode != CameraMode.DUAL && liveBlur != null) {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                ) {
-                    drawImage(
-                        image = liveBlur.asImageBitmap(),
-                        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                        alpha = (portraitBlur * 0.96f).coerceIn(0f, 0.96f)
-                    )
-                    val cx = size.width * focusNormX
-                    val cy = size.height * focusNormY
-                    val maskRadius = minOf(size.width, size.height) * (0.38f * focusZoneWidth)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Black,
-                                0.56f to Color.Black,
-                                0.84f to Color.Black.copy(alpha = 0.45f),
-                                1.0f to Color.Transparent
-                            ),
-                            center = Offset(cx, cy),
-                            radius = maskRadius
-                        ),
-                        center = Offset(cx, cy),
-                        radius = maskRadius,
-                        blendMode = BlendMode.DstOut
-                    )
-                }
-            }
-
             // Live Gridlines Overlay
             if (gridEnabled) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val col = Color.White.copy(alpha = 0.25f)
-                    drawLine(col, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), 1.5f)
-                    drawLine(col, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), 1.5f)
-                    drawLine(col, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), 1.5f)
-                    drawLine(col, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), 1.5f)
+                    val col = Color.White.copy(alpha = 0.22f)
+                    drawLine(col, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), 1.2f)
+                    drawLine(col, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), 1.2f)
+                    drawLine(col, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), 1.2f)
+                    drawLine(col, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), 1.2f)
                 }
             }
 
@@ -1156,60 +1114,22 @@ fun ProCameraScreen(
                         .align(Alignment.Center)
                         .width(120.dp)
                         .height(1.5.dp)
-                        .background(Color(0xFF26D0E3))
+                        .background(Color(0xFFFFD60A))
                 )
             }
 
-            // Subject-Tracking Focal Plane Bracket (works in Portrait + Focus Mode for Photo & Video)
-            if (isFocusActive && subjectTrackingBox && mode != CameraMode.DUAL) {
-                val boxW = (138f * focusZoneWidth).dp
-                val boxH = (188f * (0.9f + focusZoneWidth * 0.1f)).dp
-                val offsetX = if (viewportSize.width > 0) {
-                    (viewportSize.width * (focusNormX - 0.5f)).roundToInt()
-                } else 0
-                val offsetY = if (viewportSize.height > 0) {
-                    (viewportSize.height * (focusNormY - 0.5f)).roundToInt()
-                } else 0
+            // Clean iPhone-style transient Tap-to-Focus reticle (fades out after 2.2s unless locked)
+            focusTapOffset?.let { pt ->
                 Box(
                     modifier = Modifier
-                        .align(Alignment.Center)
-                        .offset { IntOffset(offsetX, offsetY) }
-                        .size(width = boxW, height = boxH)
+                        .offset { IntOffset(pt.x.roundToInt() - 32, pt.y.roundToInt() - 32) }
+                        .size(64.dp)
                         .border(
-                            2.dp,
-                            if (focusLocked) Color(0xFFFFD60A) else Color(0xFFFFC857).copy(alpha = 0.88f),
-                            RoundedCornerShape(20.dp)
+                            width = 1.6.dp,
+                            color = if (focusLocked || exposureLocked) Color(0xFFFFD60A) else Color(0xFFFFC857),
+                            shape = RoundedCornerShape(6.dp)
                         )
-                ) {
-                    Surface(
-                        modifier = Modifier.align(Alignment.TopCenter).offset(y = (-12).dp),
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (focusLocked) Color(0xFFFFD60A) else Color(0xFFFFC857)
-                    ) {
-                        Text(
-                            when {
-                                focusLocked -> "AF LOCK • f/${"%.1f".format(1.4f + (1f - portraitBlur) * 14f)}"
-                                autoSubjectFocus -> "AUTO • $detectedSubjectLabel • f/${"%.1f".format(1.4f + (1f - portraitBlur) * 14f)}"
-                                else -> "MANUAL • f/${"%.1f".format(1.4f + (1f - portraitBlur) * 14f)}"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.Black,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            }
-
-            // Tap-to-focus Ring (when not using the full Cinematic bracket)
-            if (!isFocusActive) {
-                focusTapOffset?.let { pt ->
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(pt.x.roundToInt() - 28, pt.y.roundToInt() - 28) }
-                            .size(56.dp)
-                            .border(2.dp, if (exposureLocked) Color(0xFFFFD60A) else Color(0xFF26D0E3), CircleShape)
-                    )
-                }
+                )
             }
 
             // iPhone-style Vertical Sun / Brightness (EV Exposure) Slider next to Tap-to-Focus Point
@@ -1370,19 +1290,6 @@ fun ProCameraScreen(
                 }
             }
 
-            // Fallback soft optical edge falloff if preview frame bitmap is not yet ready
-            if (isFocusActive && portraitBlur > 0.1f && liveBlur == null && mode != CameraMode.DUAL) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(Color.Transparent, Color.Transparent, Color.Black.copy(alpha = (portraitBlur * 0.28f).coerceIn(0f, 0.30f))),
-                            center = Offset(size.width * focusNormX, size.height * focusNormY),
-                            radius = minOf(size.width, size.height) * (0.58f * focusZoneWidth)
-                        )
-                    )
-                }
-            }
-
             // Brief shutter flash when snapping photo during active video recording
             if (snapshotFlashVisible) {
                 Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.65f)))
@@ -1539,9 +1446,13 @@ fun ProCameraScreen(
                     }
                 }
                 if (isFocusActive && mode != CameraMode.DUAL) {
-                    Surface(shape = RoundedCornerShape(99.dp), color = Color(0xFFFFC857).copy(alpha = 0.25f), border = BorderStroke(1.dp, Color(0xFFFFC857))) {
+                    Surface(shape = RoundedCornerShape(99.dp), color = Color(0xFFFFC857).copy(alpha = 0.22f), border = BorderStroke(1.dp, Color(0xFFFFC857))) {
                         Text(
-                            "${if (mode == CameraMode.VIDEO || mode == CameraMode.SLOMO) "CINEMATIC" else "DEPTH"} • f/${"%.1f".format(1.4f + (1f - portraitBlur) * 14f)}",
+                            text = if (hardwareBokehActive) {
+                                "PORTRAIT • HW BOKEH"
+                            } else {
+                                "PORTRAIT • f/${"%.1f".format(1.4f + (1f - portraitBlur) * 14f)}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFFFC857),
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1588,8 +1499,35 @@ fun ProCameraScreen(
                 }
             }
             dualStatusNote?.let { note ->
-                Surface(shape = RoundedCornerShape(8.dp), color = Color.Black.copy(alpha = 0.65f)) {
-                    Text(note, style = MaterialTheme.typography.labelSmall, color = Color(0xFFF7B955), modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, Color(0xFFFFC857).copy(alpha = 0.55f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = Color(0xFFFFC857),
+                            modifier = Modifier.clip(RoundedCornerShape(99.dp)).clickable { useFrontCamera = !useFrontCamera }
+                        ) {
+                            Text(
+                                "Flip",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.Black,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1667,75 +1605,25 @@ fun ProCameraScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Cinematic Focus / Background Blur Panel (Photo, Portrait, Video, Slo-Mo, Pro)
-            AnimatedVisibility(visible = isFocusActive && mode != CameraMode.DUAL) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+            // Clean Aperture Slider only in Portrait mode (smooth capture depth control, zero preview lag)
+            AnimatedVisibility(visible = mode == CameraMode.PORTRAIT && !hardwareBokehActive) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(Icons.Rounded.CenterFocusStrong, contentDescription = null, tint = Color(0xFFFFC857), modifier = Modifier.size(18.dp))
-                        Text("Blur", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                        Slider(
-                            value = portraitBlur,
-                            onValueChange = { portraitBlur = it },
-                            colors = SliderDefaults.colors(thumbColor = Color(0xFFFFC857), activeTrackColor = Color(0xFFFFC857)),
-                            modifier = Modifier.weight(1f).testTag("cam_focus_blur_slider")
-                        )
-                        Text("f/${"%.1f".format(1.4f + (1f - portraitBlur) * 14f)}", style = MonoTimecodeStyle, color = Color(0xFFFFC857))
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CamPill(
-                            if (autoSubjectFocus) "Auto: $detectedSubjectLabel" else "Auto Track",
-                            autoSubjectFocus && !focusLocked,
-                            testTag = "cam_auto_focus_pill"
-                        ) {
-                            autoSubjectFocus = true
-                            focusLocked = false
-                            activeCamera?.cameraControl?.cancelFocusAndMetering()
-                        }
-                        CamPill("Tight", kotlin.math.abs(focusZoneWidth - 0.72f) < 0.08f) {
-                            autoSubjectFocus = false
-                            focusZoneWidth = 0.72f
-                        }
-                        CamPill("Plane", kotlin.math.abs(focusZoneWidth - 1.0f) < 0.08f) {
-                            autoSubjectFocus = false
-                            focusZoneWidth = 1.0f
-                        }
-                        CamPill("Wide", kotlin.math.abs(focusZoneWidth - 1.38f) < 0.08f) {
-                            autoSubjectFocus = false
-                            focusZoneWidth = 1.38f
-                        }
-                        CamPill(if (focusLocked) "AF Locked" else "AF Lock", focusLocked, testTag = "cam_af_lock_pill") {
-                            focusLocked = !focusLocked
-                            if (!focusLocked) {
-                                activeCamera?.cameraControl?.cancelFocusAndMetering()
-                            } else {
-                                val vw = primaryPreviewView.width.coerceAtLeast(1).toFloat()
-                                val vh = primaryPreviewView.height.coerceAtLeast(1).toFloat()
-                                val pt = primaryPreviewView.meteringPointFactory.createPoint(focusNormX * vw, focusNormY * vh)
-                                activeCamera?.cameraControl?.startFocusAndMetering(
-                                    FocusMeteringAction.Builder(pt).disableAutoCancel().build()
-                                )
-                            }
-                        }
-                        CamPill("Center", false) {
-                            focusNormX = 0.5f
-                            focusNormY = 0.45f
-                        }
-                    }
+                    Text("Depth", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.85f))
+                    Slider(
+                        value = portraitBlur,
+                        onValueChange = { portraitBlur = it },
+                        colors = SliderDefaults.colors(thumbColor = Color(0xFFFFC857), activeTrackColor = Color(0xFFFFC857)),
+                        modifier = Modifier.weight(1f).testTag("cam_focus_blur_slider")
+                    )
+                    Text("f/${"%.1f".format(1.4f + (1f - portraitBlur) * 14f)}", style = MonoTimecodeStyle, color = Color(0xFFFFC857))
                 }
             }
 
-            AnimatedVisibility(visible = mode == CameraMode.DUAL) {
+            AnimatedVisibility(visible = mode == CameraMode.DUAL && dualHardwareActive) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1827,43 +1715,52 @@ fun ProCameraScreen(
                 }
             }
 
-            // Lens & Super Zoom Preset Row (0.5x -> 1x -> 2x -> 5x -> 10x -> 20x -> 50x)
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                cameraSpecs.lenses.forEachIndexed { index, lens ->
-                    val selected = index == selectedLensIndex && kotlin.math.abs(zoomRatio - lens.zoomHint) < 0.35f
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(if (selected) 36.dp else 30.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) Color(0xFFFFC857) else Color.White.copy(alpha = 0.2f))
-                            .clickable {
-                                selectedLensIndex = index
-                                applyZoomToCamera(lens.zoomHint)
-                            }
-                            .testTag("lens_${lens.id}"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            lens.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) Color.Black else Color.White
-                        )
+            // Clean iPhone-style Lens Selector (clearly labeled: Ultra-Wide, Main, Tele 2×, Tele 3×)
+            if (!useFrontCamera) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    cameraSpecs.lenses.forEachIndexed { index, lens ->
+                        val selected = index == selectedLensIndex && kotlin.math.abs(zoomRatio - lens.zoomHint) < 0.35f
+                        val friendlyName = when (lens) {
+                            CameraLensOption.ULTRA_WIDE -> "Ultra"
+                            CameraLensOption.WIDE -> "Main"
+                            CameraLensOption.TELEPHOTO -> "Tele"
+                            CameraLensOption.TELEPHOTO_3X -> "Tele"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = if (selected) Color(0xFFFFC857) else Color.White.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, if (selected) Color(0xFFFFC857) else Color.White.copy(alpha = 0.22f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(99.dp))
+                                .clickable {
+                                    selectedLensIndex = index
+                                    applyZoomToCamera(lens.zoomHint)
+                                }
+                                .testTag("lens_${lens.id}")
+                        ) {
+                            Text(
+                                text = "${lens.label} $friendlyName",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) Color.Black else Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
                     }
-                }
-                listOf(5f, 10f, 20f, 50f).forEach { z ->
-                    val active = kotlin.math.abs(zoomRatio - z) < 0.6f
-                    CamPill(
-                        text = "${z.toInt()}×",
-                        active = active,
-                        testTag = "cam_zoom_${z.toInt()}x"
-                    ) {
-                        applyZoomToCamera(z)
-                        showZoomSlider = true
+                    listOf(5f, 10f).forEach { z ->
+                        val active = kotlin.math.abs(zoomRatio - z) < 0.6f
+                        CamPill(
+                            text = "${z.toInt()}×",
+                            active = active,
+                            testTag = "cam_zoom_${z.toInt()}x"
+                        ) {
+                            applyZoomToCamera(z)
+                            showZoomSlider = true
+                        }
                     }
                 }
             }
@@ -1959,22 +1856,29 @@ fun ProCameraScreen(
                     }
                 }
 
-                // Slot 2: Dedicated Auto Focus / Cinematic Depth Mode (works in Photo + Video!)
+                // Slot 2: Clean AF/AE Lock toggle (zero fake yellow overlay)
                 IconButton(
                     onClick = {
-                        focusModeEnabled = !focusModeEnabled
-                        if (focusModeEnabled) {
-                            autoSubjectFocus = true
-                            focusLocked = false
-                            showFiltersBar = false
+                        focusLocked = !focusLocked
+                        exposureLocked = focusLocked
+                        if (!focusLocked) {
+                            activeCamera?.cameraControl?.cancelFocusAndMetering()
+                        } else if (primaryPreviewView.width > 0) {
+                            val pt = primaryPreviewView.meteringPointFactory.createPoint(
+                                focusNormX * primaryPreviewView.width,
+                                focusNormY * primaryPreviewView.height
+                            )
+                            activeCamera?.cameraControl?.startFocusAndMetering(
+                                FocusMeteringAction.Builder(pt).disableAutoCancel().build()
+                            )
                         }
                     },
                     modifier = Modifier.testTag("cam_focus_btn")
                 ) {
                     Icon(
-                        Icons.Rounded.CenterFocusStrong,
-                        contentDescription = "Cinematic auto focus and background blur",
-                        tint = if (isFocusActive) Color(0xFFFFC857) else Color.White
+                        imageVector = if (focusLocked) Icons.Rounded.Lock else Icons.Rounded.CenterFocusStrong,
+                        contentDescription = if (focusLocked) "Unlock autofocus and exposure" else "Lock autofocus and exposure",
+                        tint = if (focusLocked) Color(0xFFFFD60A) else Color.White
                     )
                 }
 
@@ -2094,10 +1998,10 @@ fun ProCameraScreen(
                 )
                 SettingSwitchRow(
                     icon = Icons.Rounded.CenterFocusStrong,
-                    title = "Horizon Level & Subject Box",
-                    subtitle = "Keep training subjects & horizon balanced",
+                    title = "Horizon Level Line",
+                    subtitle = "Show horizontal alignment line inside viewfinder",
                     checked = levelEnabled,
-                    onCheckedChange = { levelEnabled = it; subjectTrackingBox = it }
+                    onCheckedChange = { levelEnabled = it }
                 )
                 SettingSwitchRow(
                     icon = Icons.Rounded.Cameraswitch,
