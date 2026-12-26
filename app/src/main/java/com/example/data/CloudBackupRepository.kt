@@ -29,7 +29,7 @@ class CloudBackupRepository(private val db: FirebaseFirestore) {
         )
     )
 
-    private val auth = Firebase.auth
+    private val auth by lazy { Firebase.auth }
 
     private fun requireUserId(): String {
         val uid = auth.currentUser?.uid

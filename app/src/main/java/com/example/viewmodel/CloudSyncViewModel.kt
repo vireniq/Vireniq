@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CloudBackupRepository
@@ -8,6 +9,7 @@ import com.example.data.CloudProject
 import com.example.data.StudioProject
 import com.example.data.SyncState
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
@@ -29,10 +31,15 @@ sealed interface CloudListState {
 
 class CloudSyncViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val auth = Firebase.auth
+    private val auth: FirebaseAuth? = try {
+        if (FirebaseApp.getApps(application).isNotEmpty()) Firebase.auth else null
+    } catch (e: Exception) {
+        Log.w("CloudSyncVM", "Firebase Auth unavailable: ${e.message}")
+        null
+    }
     private val cloudRepo by lazy { CloudBackupRepository(application) }
 
-    private val _currentUser = MutableStateFlow<FirebaseUser?>(auth.currentUser)
+    private val _currentUser = MutableStateFlow<FirebaseUser?>(auth?.currentUser)
     val currentUser: StateFlow<FirebaseUser?> = _currentUser.asStateFlow()
 
     private val _cloudState = MutableStateFlow<CloudListState>(CloudListState.SignedOut)
@@ -58,8 +65,8 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     init {
-        auth.addAuthStateListener(authListener)
-        auth.currentUser?.let { startObserving(it.uid) }
+        auth?.addAuthStateListener(authListener)
+        auth?.currentUser?.let { startObserving(it.uid) }
     }
 
     private fun startObserving(uid: String) {
@@ -93,7 +100,12 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
         localProjects: List<StudioProject>,
         onMarkSynced: (String, SyncState) -> Unit
     ) {
-        if (auth.currentUser == null) {
+        val currentAuth = auth
+        if (currentAuth == null) {
+            _syncMessage.value = "Cloud sync is unavailable in this build. Your projects are saved locally."
+            return
+        }
+        if (currentAuth.currentUser == null) {
             _syncMessage.value = "Sign in with Google to back up projects."
             return
         }
@@ -128,6 +140,10 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun deleteBackup(projectId: String) {
+        if (auth == null) {
+            _syncMessage.value = "Cloud sync is unavailable in this build."
+            return
+        }
         viewModelScope.launch {
             val res = cloudRepo.deleteCloudProject(projectId)
             res.onFailure { err ->
@@ -139,7 +155,7 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteAccountAndCloudData(
         onDone: (String) -> Unit
     ) {
-        val user = auth.currentUser
+        val user = auth?.currentUser
         if (user == null) {
             onDone("Not signed in to a cloud account.")
             return
@@ -154,7 +170,7 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
                     user.delete()
                 } catch (_: Exception) {}
                 try {
-                    auth.signOut()
+                    auth?.signOut()
                 } catch (_: Exception) {}
                 _isSyncing.value = false
                 _syncMessage.value = "Deleted $deletedCount cloud backup${if (deletedCount == 1) "" else "s"} and signed out."
@@ -169,7 +185,7 @@ class CloudSyncViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         stopObserving()
-        auth.removeAuthStateListener(authListener)
+        auth?.removeAuthStateListener(authListener)
         super.onCleared()
     }
 }
