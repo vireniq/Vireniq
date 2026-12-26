@@ -249,6 +249,7 @@ fun ProCameraScreen(
     var focusNormY by remember { mutableFloatStateOf(0.45f) }
     var focusLocked by remember { mutableStateOf(false) }
     var hardwareBokehActive by remember { mutableStateOf(false) }
+    var cachedExtManager by remember { mutableStateOf<ExtensionsManager?>(null) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val isFocusActive = mode == CameraMode.PORTRAIT || focusModeEnabled
 
@@ -760,13 +761,19 @@ fun ProCameraScreen(
     // Bind CameraX whenever config changes (reuses activeVideoCapture when recording so Front<->Back flip is seamless!)
     LaunchedEffect(
         hasCameraPerm, mode, useFrontCamera, selectedFps, selectedRes,
-        handGestureEnabled, dualSwapFrontPrimary, proShutterIdx, proIso, proEv, proWb, proFocusDist
+        handGestureEnabled, dualSwapFrontPrimary, proShutterIdx, proIso, proEv, proWb, proFocusDist, cachedExtManager
     ) {
         if (!hasCameraPerm) return@LaunchedEffect
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
                 val provider = future.get()
+                if (cachedExtManager == null) {
+                    val extFuture = ExtensionsManager.getInstanceAsync(context, provider)
+                    extFuture.addListener({
+                        runCatching { cachedExtManager = extFuture.get() }
+                    }, ContextCompat.getMainExecutor(context))
+                }
                 provider.unbindAll()
                 dualStatusNote = null
                 dualHardwareActive = false
@@ -890,18 +897,22 @@ fun ProCameraScreen(
                     groupBuilder.addUseCase(analysis)
                 }
 
-                // Helper to resolve CameraX hardware extensions (real Portrait Bokeh / Night) safely
+                // Helper to resolve CameraX hardware extensions (real Portrait Bokeh / Night) without blocking main thread
                 val extSelector = if (mode == CameraMode.PORTRAIT || mode == CameraMode.NIGHT) {
-                    try {
-                        val extMgr = ExtensionsManager.getInstanceAsync(context, provider).get()
-                        val extMode = if (mode == CameraMode.PORTRAIT) ExtensionMode.BOKEH else ExtensionMode.NIGHT
-                        if (extMgr.isExtensionAvailable(primarySelector, extMode)) {
-                            if (mode == CameraMode.PORTRAIT) hardwareBokehActive = true
-                            extMgr.getExtensionEnabledCameraSelector(primarySelector, extMode)
-                        } else {
+                    val extMgr = cachedExtManager
+                    if (extMgr != null) {
+                        try {
+                            val extMode = if (mode == CameraMode.PORTRAIT) ExtensionMode.BOKEH else ExtensionMode.NIGHT
+                            if (extMgr.isExtensionAvailable(primarySelector, extMode)) {
+                                if (mode == CameraMode.PORTRAIT) hardwareBokehActive = true
+                                extMgr.getExtensionEnabledCameraSelector(primarySelector, extMode)
+                            } else {
+                                primarySelector
+                            }
+                        } catch (_: Exception) {
                             primarySelector
                         }
-                    } catch (_: Exception) {
+                    } else {
                         primarySelector
                     }
                 } else {
