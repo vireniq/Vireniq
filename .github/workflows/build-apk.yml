@@ -86,10 +86,15 @@ jobs:
             set +o pipefail
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
             set -o pipefail
-            "$SDKMANAGER" --install "platform-tools" "platforms;android-36" "platforms;android-37" "build-tools;36.0.0" "build-tools;37.0.0" || true
+            "$SDKMANAGER" --install "platform-tools" || true
+            "$SDKMANAGER" --install "platforms;android-37.0" || "$SDKMANAGER" --install "platforms;android-37" || true
+            "$SDKMANAGER" --install "build-tools;37.0.0" || true
+            "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" || true
           fi
           echo "Installed Android platforms:"
           ls -1 "$SDK_ROOT/platforms" 2>/dev/null || true
+          echo "Installed Android build-tools:"
+          ls -1 "$SDK_ROOT/build-tools" 2>/dev/null || true
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
@@ -135,11 +140,11 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+        run: ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace
 
       - name: Build Debug APK
         if: steps.variant.outputs.mode == 'debug'
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
 
       - name: Verify APK output
         env:
@@ -179,6 +184,7 @@ jobs:
 
       - name: Publish APK as GitHub Release Asset
         if: github.event.inputs.create_release != 'false'
+        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.rel_tag.outputs.tag }}
