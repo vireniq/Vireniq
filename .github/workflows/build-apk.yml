@@ -146,7 +146,10 @@ jobs:
             fi
           else
             if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-              tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+              tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+            fi
+            if [ -f debug.keystore ] && ! keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null 2>&1; then
+              rm -f debug.keystore
             fi
             if [ ! -f debug.keystore ]; then
               keytool -genkeypair -v -keystore debug.keystore \
@@ -167,9 +170,9 @@ jobs:
         run: |
           set -o pipefail
           if ! ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache 2>&1 | tee /tmp/gradle.log; then
-            ERR=$(grep -E 'FAILURE:|What went wrong:|^\* Exception|Caused by:|^[[:space:]]*> |^e: ' /tmp/gradle.log | head -n 12 | tr '\n' ' ' | sed 's/  */ /g')
-            if [ -z "$ERR" ]; then ERR=$(tail -n 10 /tmp/gradle.log | tr '\n' ' '); fi
-            echo "::error title=Gradle Release Error::${ERR:0:900}"
+            ERR=$(awk '/^e: |^FAILURE:|^\* What went wrong:|Execution failed for task|^Caused by:/{flag=1} /^> Task /{next} /^BUILD FAILED/{exit} flag{print}' /tmp/gradle.log | head -n 20 | tr '\r\n' ' ' | sed 's/  */ /g; s/%/%25/g')
+            if [ -z "$ERR" ]; then ERR=$(grep -v '^> Task ' /tmp/gradle.log | tail -n 15 | tr '\r\n' ' ' | sed 's/  */ /g; s/%/%25/g'); fi
+            echo "::error title=Gradle Release Error::${ERR:0:1200}"
             exit 1
           fi
 
@@ -178,9 +181,9 @@ jobs:
         run: |
           set -o pipefail
           if ! ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache 2>&1 | tee /tmp/gradle.log; then
-            ERR=$(grep -E 'FAILURE:|What went wrong:|^\* Exception|Caused by:|^[[:space:]]*> |^e: ' /tmp/gradle.log | head -n 12 | tr '\n' ' ' | sed 's/  */ /g')
-            if [ -z "$ERR" ]; then ERR=$(tail -n 10 /tmp/gradle.log | tr '\n' ' '); fi
-            echo "::error title=Gradle Debug Error::${ERR:0:900}"
+            ERR=$(awk '/^e: |^FAILURE:|^\* What went wrong:|Execution failed for task|^Caused by:/{flag=1} /^> Task /{next} /^BUILD FAILED/{exit} flag{print}' /tmp/gradle.log | head -n 20 | tr '\r\n' ' ' | sed 's/  */ /g; s/%/%25/g')
+            if [ -z "$ERR" ]; then ERR=$(grep -v '^> Task ' /tmp/gradle.log | tail -n 15 | tr '\r\n' ' ' | sed 's/  */ /g; s/%/%25/g'); fi
+            echo "::error title=Gradle Debug Error::${ERR:0:1200}"
             exit 1
           fi
 
