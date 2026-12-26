@@ -144,8 +144,9 @@ private data class PowerTrack(
 )
 
 private enum class PowerTab(val label: String) {
+    LIBRARY("Library"),
     PLAYING("Player"),
-    EQUALIZER("Equalizer"),
+    EQUALIZER("EQ"),
     QUEUE("Queue")
 }
 
@@ -176,7 +177,13 @@ fun ProAudioPlayerScreen(
     val accent = Color(0xFFFF8A00) // Classic Poweramp amber-orange accent
     val accentCyan = Color(0xFF00E5FF)
 
-    var activeTab by remember { mutableStateOf(PowerTab.PLAYING) }
+    var hasAudioPerm by remember { mutableStateOf(hasAudioReadPermission(context)) }
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioPerm = granted
+    }
+    var activeTab by remember { mutableStateOf(PowerTab.LIBRARY) }
     val queue = remember { mutableStateListOf<PowerTrack>() }
     var currentIndex by remember { mutableIntStateOf(-1) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -475,6 +482,7 @@ fun ProAudioPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val icon = when (tab) {
+                                PowerTab.LIBRARY -> Icons.Rounded.LibraryMusic
                                 PowerTab.PLAYING -> Icons.Rounded.Album
                                 PowerTab.EQUALIZER -> Icons.Rounded.Equalizer
                                 PowerTab.QUEUE -> Icons.AutoMirrored.Rounded.QueueMusic
@@ -485,7 +493,10 @@ fun ProAudioPlayerScreen(
                                 tab.label,
                                 color = if (sel) Color.Black else Color.White,
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -494,6 +505,34 @@ fun ProAudioPlayerScreen(
 
             // Body Content
             when (activeTab) {
+                PowerTab.LIBRARY -> {
+                    DeviceAudioBrowserContent(
+                        hasPermission = hasAudioPerm,
+                        accent = accent,
+                        accentCyan = accentCyan,
+                        onRequestPermission = { audioPermLauncher.launch(requiredAudioPermission()) },
+                        onOpenFilesPicker = { audioPicker.launch(arrayOf("audio/*")) },
+                        onOpenStreamDialog = { showStreamDialog = true },
+                        onPlayFromList = { list, startIdx ->
+                            queue.clear()
+                            list.forEach { entry ->
+                                queue.add(
+                                    PowerTrack(
+                                        id = "ms_${entry.id}",
+                                        title = entry.title,
+                                        artist = entry.artist,
+                                        uri = entry.uri,
+                                        formatBadge = entry.formatBadge
+                                    )
+                                )
+                            }
+                            playTrackAt(startIdx.coerceIn(0, (queue.size - 1).coerceAtLeast(0)))
+                            activeTab = PowerTab.PLAYING
+                        },
+                        currentPlayingUri = currentTrack?.uri,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 PowerTab.PLAYING -> {
                     Column(
                         modifier = Modifier

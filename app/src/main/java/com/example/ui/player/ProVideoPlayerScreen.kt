@@ -107,6 +107,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -161,6 +163,12 @@ enum class PlayerResizeMode(val label: String, val media3Mode: Int) {
     ORIGINAL("100%", AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT)
 }
 
+enum class PlayerOrientationMode(val label: String, val activityInfo: Int) {
+    AUTO("Auto", ActivityInfo.SCREEN_ORIENTATION_SENSOR),
+    LANDSCAPE("Landscape", ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE),
+    PORTRAIT("Portrait", ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT)
+}
+
 private data class EmbeddedTrackInfo(
     val groupIndex: Int,
     val trackIndex: Int,
@@ -188,10 +196,32 @@ fun ProVideoPlayerScreen(
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val scope = rememberCoroutineScope()
 
-    var videoUri by remember(initialVideoUri) { mutableStateOf(initialVideoUri) }
-    var activeQueue by remember(videoQueue) { mutableStateOf(videoQueue) }
-    var activeQueueIdx by remember(currentQueueIndex) { mutableIntStateOf(currentQueueIndex) }
-    var openedFromBrowser by remember { mutableStateOf(false) }
+    val uriSaver = remember {
+        Saver<Uri?, String>(
+            save = { it?.toString() ?: "" },
+            restore = { it.takeIf { s -> s.isNotEmpty() }?.let { s -> runCatching { Uri.parse(s) }.getOrNull() } }
+        )
+    }
+    val uriListSaver = remember {
+        Saver<List<Uri>, ArrayList<String>>(
+            save = { ArrayList(it.map { u -> u.toString() }) },
+            restore = { list -> list.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() } }
+        )
+    }
+    val decoderSaver = remember {
+        Saver<PlayerDecoderMode, String>(save = { it.name }, restore = { runCatching { PlayerDecoderMode.valueOf(it) }.getOrDefault(PlayerDecoderMode.HW_PLUS) })
+    }
+    val resizeSaver = remember {
+        Saver<PlayerResizeMode, String>(save = { it.name }, restore = { runCatching { PlayerResizeMode.valueOf(it) }.getOrDefault(PlayerResizeMode.FIT) })
+    }
+    val orientationSaver = remember {
+        Saver<PlayerOrientationMode, String>(save = { it.name }, restore = { runCatching { PlayerOrientationMode.valueOf(it) }.getOrDefault(PlayerOrientationMode.AUTO) })
+    }
+
+    var videoUri by rememberSaveable(initialVideoUri, stateSaver = uriSaver) { mutableStateOf(initialVideoUri) }
+    var activeQueue by rememberSaveable(videoQueue, stateSaver = uriListSaver) { mutableStateOf(videoQueue) }
+    var activeQueueIdx by rememberSaveable(currentQueueIndex) { mutableIntStateOf(currentQueueIndex) }
+    var openedFromBrowser by rememberSaveable { mutableStateOf(false) }
     var hasVideoPerm by remember { mutableStateOf(hasVideoReadPermission(context)) }
     val videoPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -200,12 +230,14 @@ fun ProVideoPlayerScreen(
     }
     var externalAudioUri by remember { mutableStateOf<Uri?>(null) }
     var externalSubtitleUri by remember { mutableStateOf<Uri?>(null) }
-    var decoderMode by remember { mutableStateOf(PlayerDecoderMode.HW_PLUS) }
-    var resizeMode by remember { mutableStateOf(PlayerResizeMode.FIT) }
+    var decoderMode by rememberSaveable(stateSaver = decoderSaver) { mutableStateOf(PlayerDecoderMode.HW_PLUS) }
+    var resizeMode by rememberSaveable(stateSaver = resizeSaver) { mutableStateOf(PlayerResizeMode.FIT) }
+    var orientationMode by rememberSaveable(stateSaver = orientationSaver) { mutableStateOf(PlayerOrientationMode.AUTO) }
 
     BackHandler(enabled = videoUri != null && openedFromBrowser) {
         videoUri = null
         openedFromBrowser = false
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
     var controlsVisible by remember { mutableStateOf(true) }
@@ -213,22 +245,32 @@ fun ProVideoPlayerScreen(
     var isPlaying by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
-    var resumePosMs by remember { mutableLongStateOf(0L) }
-    var resumePlay by remember { mutableStateOf(true) }
+    var resumePosMs by rememberSaveable { mutableLongStateOf(0L) }
+    var resumePlay by rememberSaveable { mutableStateOf(true) }
 
-    var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var playbackSpeed by rememberSaveable { mutableFloatStateOf(1f) }
     var longPressBoost by remember { mutableStateOf(false) }
-    var audioBoostDb by remember { mutableFloatStateOf(0f) } // 0..12 dB
-    var audioDisabled by remember { mutableStateOf(false) }
-    var subtitlesDisabled by remember { mutableStateOf(false) }
+    var audioBoostDb by rememberSaveable { mutableFloatStateOf(0f) } // 0..12 dB
+    var audioDisabled by rememberSaveable { mutableStateOf(false) }
+    var subtitlesDisabled by rememberSaveable { mutableStateOf(false) }
 
-    var loopAMs by remember { mutableLongStateOf(-1L) }
-    var loopBMs by remember { mutableLongStateOf(-1L) }
-    var sleepTimerMinutes by remember { mutableIntStateOf(0) }
-    var sleepDeadlineMs by remember { mutableLongStateOf(0L) }
+    var loopAMs by rememberSaveable { mutableLongStateOf(-1L) }
+    var loopBMs by rememberSaveable { mutableLongStateOf(-1L) }
+    var sleepTimerMinutes by rememberSaveable { mutableIntStateOf(0) }
+    var sleepDeadlineMs by rememberSaveable { mutableLongStateOf(0L) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
-    var isLandscape by remember { mutableStateOf(false) }
+    var isLandscape by rememberSaveable { mutableStateOf(false) }
+
+    // Apply Auto-Rotate (sensor) vs manual Landscape/Portrait whenever a video is active
+    LaunchedEffect(videoUri, orientationMode, activity) {
+        val act = activity ?: return@LaunchedEffect
+        act.requestedOrientation = if (videoUri != null) {
+            orientationMode.activityInfo
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
 
     // Gesture feedback HUD
     var gestureHudText by remember { mutableStateOf<String?>(null) }
@@ -541,12 +583,18 @@ fun ProVideoPlayerScreen(
     }
 
     fun toggleOrientation() {
-        isLandscape = !isLandscape
-        activity?.requestedOrientation = if (isLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val cfg = context.resources.configuration
+        val currentlyLandscape = cfg.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val nextMode = if (currentlyLandscape) {
+            isLandscape = false
+            PlayerOrientationMode.PORTRAIT
         } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            isLandscape = true
+            PlayerOrientationMode.LANDSCAPE
         }
+        orientationMode = nextMode
+        activity?.requestedOrientation = nextMode.activityInfo
+        showHud("Rotation: ${nextMode.label}", kind = "resize")
     }
 
     fun takeSnapshot() {
@@ -954,6 +1002,7 @@ fun ProVideoPlayerScreen(
                                     if (openedFromBrowser) {
                                         videoUri = null
                                         openedFromBrowser = false
+                                        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                                     } else {
                                         onBack()
                                     }
@@ -1480,6 +1529,22 @@ fun ProVideoPlayerScreen(
                             onClick = { resizeMode = mode },
                             label = { Text(mode.label) },
                             modifier = Modifier.testTag("mx_resize_chip_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+
+                Text("Screen Rotation", style = MaterialTheme.typography.titleSmall)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(PlayerOrientationMode.entries) { mode ->
+                        FilterChip(
+                            selected = orientationMode == mode,
+                            onClick = {
+                                orientationMode = mode
+                                isLandscape = mode == PlayerOrientationMode.LANDSCAPE
+                                activity?.requestedOrientation = mode.activityInfo
+                            },
+                            label = { Text(mode.label) },
+                            modifier = Modifier.testTag("mx_orient_chip_${mode.name.lowercase()}")
                         )
                     }
                 }

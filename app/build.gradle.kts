@@ -115,6 +115,9 @@ dependencies {
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.transformer)
   implementation(libs.androidx.media3.effect)
+  implementation(libs.mlkit.face.detection)
+  implementation(libs.mlkit.pose.detection)
+  implementation(libs.mlkit.segmentation.selfie)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // Unused template libraries commented out to keep APK compact:

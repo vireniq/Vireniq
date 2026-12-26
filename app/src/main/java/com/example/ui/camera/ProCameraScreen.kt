@@ -158,13 +158,26 @@ import com.example.media.ColorGradingEngine
 import com.example.ui.theme.MonoTimecodeStyle
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import com.example.media.CameraAiEngine
+import com.example.media.RealSubjectTrackerAnalyzer
+import com.example.media.SubjectKind
+import com.example.media.TrackedSubject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private val frameRatios = listOf("9:16" to (9f / 16f), "4:3" to (3f / 4f), "1:1" to 1f, "16:9" to (16f / 9f), "Full" to 0f)
@@ -241,23 +254,31 @@ fun ProCameraScreen(
     var histogramEnabled by remember { mutableStateOf(false) }
     var histogramBins by remember { mutableStateOf(FloatArray(24)) }
 
-    // Cinematic Focus & Auto Subject Tracking (works in BOTH Photo and Video/Slo-Mo!)
+    // Cinematic Focus & Real On-Device Face + Body Tracking (ML Kit)
     var focusModeEnabled by remember { mutableStateOf(false) }
-    var portraitBlur by remember { mutableFloatStateOf(0.45f) }
+    var autoSubjectTracking by remember { mutableStateOf(true) }
+    var showBodySkeleton by remember { mutableStateOf(false) }
+    var stabilizationEnabled by remember { mutableStateOf(true) }
+    var portraitBlur by remember { mutableFloatStateOf(0.55f) } // 0=f/16 sharp .. 1=f/1.4 creamy bokeh
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
     var focusNormX by remember { mutableFloatStateOf(0.5f) }
     var focusNormY by remember { mutableFloatStateOf(0.45f) }
     var focusLocked by remember { mutableStateOf(false) }
+    var lockedSubjectId by remember { mutableStateOf<String?>(null) }
+    var trackedSubjects by remember { mutableStateOf<List<TrackedSubject>>(emptyList()) }
+    var lastAutoFocusMs by remember { mutableStateOf(0L) }
+    var lastAutoFocusPt by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
     var hardwareBokehActive by remember { mutableStateOf(false) }
     var cachedExtManager by remember { mutableStateOf<ExtensionsManager?>(null) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
-    val isFocusActive = mode == CameraMode.PORTRAIT || focusModeEnabled
+    val isFocusActive = mode == CameraMode.PORTRAIT || mode == CameraMode.CINEMATIC || focusModeEnabled
 
-    // 50x Hybrid Super Zoom (Hardware optical/sensor zoom + smooth digital crop up to 50x)
+    // 50x Hybrid Super Zoom (smooth animated lens ramp + pinch/slider)
     var zoomRatio by remember { mutableFloatStateOf(1.0f) }
     var hwMinZoom by remember { mutableFloatStateOf(cameraSpecs.minZoomRatio) }
     var hwMaxZoom by remember { mutableFloatStateOf(cameraSpecs.maxZoomRatio) }
     var showZoomSlider by remember { mutableStateOf(false) }
+    var zoomAnimJob by remember { mutableStateOf<Job?>(null) }
     var snapshotFlashVisible by remember { mutableStateOf(false) }
     var isRecordingPaused by remember { mutableStateOf(false) }
 
@@ -329,9 +350,62 @@ fun ProCameraScreen(
         }
     }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val subjectAnalyzer = remember {
+        RealSubjectTrackerAnalyzer(
+            isFrontCamera = { useFrontCamera || (mode == CameraMode.DUAL && dualSwapFrontPrimary) },
+            onSubjectsUpdated = { list ->
+                trackedSubjects = list
+            }
+        )
+    }
+
+    // Automatically track & drive real CameraX AF/AE metering onto the detected Face/Body
+    LaunchedEffect(trackedSubjects, autoSubjectTracking, focusLocked, mode, lockedSubjectId) {
+        if ((!autoSubjectTracking && mode != CameraMode.CINEMATIC) || focusLocked || mode == CameraMode.DUAL) return@LaunchedEffect
+        val cam = activeCamera ?: return@LaunchedEffect
+        if (primaryPreviewView.width <= 0 || primaryPreviewView.height <= 0) return@LaunchedEffect
+
+        // Priority: user-locked subject -> largest face -> primary full body
+        val primary = lockedSubjectId?.let { id -> trackedSubjects.firstOrNull { it.id == id } }
+            ?: trackedSubjects.firstOrNull { it.kind == SubjectKind.FACE }
+            ?: trackedSubjects.firstOrNull { it.kind == SubjectKind.BODY }
+            ?: return@LaunchedEffect
+
+        val cx = primary.centerX.coerceIn(0.08f, 0.92f)
+        val cy = primary.centerY.coerceIn(0.08f, 0.92f)
+        focusNormX = cx
+        focusNormY = cy
+
+        val now = System.currentTimeMillis()
+        val moved = hypot(cx - lastAutoFocusPt.x, cy - lastAutoFocusPt.y)
+        if (now - lastAutoFocusMs >= 720L && moved > 0.045f) {
+            lastAutoFocusMs = now
+            lastAutoFocusPt = Offset(cx, cy)
+            runCatching {
+                val pt = primaryPreviewView.meteringPointFactory.createPoint(
+                    cx * primaryPreviewView.width,
+                    cy * primaryPreviewView.height
+                )
+                cam.cameraControl.startFocusAndMetering(
+                    FocusMeteringAction.Builder(pt).setAutoCancelDuration(3, java.util.concurrent.TimeUnit.SECONDS).build()
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(useFrontCamera, mode) {
+        trackedSubjects = emptyList()
+        lockedSubjectId = null
+        if (mode == CameraMode.CINEMATIC) {
+            autoSubjectTracking = true
+            stabilizationEnabled = true
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
+            zoomAnimJob?.cancel()
+            subjectAnalyzer.close()
             analysisExecutor.shutdown()
             currentRecording?.stop()
         }
@@ -495,9 +569,34 @@ fun ProCameraScreen(
     }
 
     fun applyZoomToCamera(targetZoom: Float) {
+        zoomAnimJob?.cancel()
         val clamped = targetZoom.coerceIn(hwMinZoom.coerceAtLeast(0.5f), 50f)
         zoomRatio = clamped
         activeCamera?.cameraControl?.setZoomRatio(clamped.coerceIn(hwMinZoom, hwMaxZoom))
+    }
+
+    fun smoothZoomTo(targetZoom: Float) {
+        val start = zoomRatio
+        val end = targetZoom.coerceIn(hwMinZoom.coerceAtLeast(0.5f), 50f)
+        if (abs(end - start) < 0.03f) {
+            applyZoomToCamera(end)
+            return
+        }
+        zoomAnimJob?.cancel()
+        zoomAnimJob = scope.launch {
+            val steps = 14
+            val frameMs = 15L
+            for (i in 1..steps) {
+                val t = i.toFloat() / steps
+                val eased = 1f - (1f - t) * (1f - t) * (1f - t) // smooth ease-out cubic
+                val z = start + (end - start) * eased
+                zoomRatio = z
+                activeCamera?.cameraControl?.setZoomRatio(z.coerceIn(hwMinZoom, hwMaxZoom))
+                delay(frameMs)
+            }
+            zoomRatio = end
+            activeCamera?.cameraControl?.setZoomRatio(end.coerceIn(hwMinZoom, hwMaxZoom))
+        }
     }
 
     fun togglePauseRecording() {
@@ -563,7 +662,7 @@ fun ProCameraScreen(
                     isTimelapseRunning = true
                     Toast.makeText(context, "Time-Lapse started (${timelapseIntervalMs / 1000f}s)", Toast.LENGTH_SHORT).show()
                 }
-            } else if (mode == CameraMode.VIDEO || mode == CameraMode.SLOMO || (mode == CameraMode.DUAL && isRecording)) {
+            } else if (mode == CameraMode.VIDEO || mode == CameraMode.CINEMATIC || mode == CameraMode.SLOMO || (mode == CameraMode.DUAL && isRecording)) {
                 if (isRecording) {
                     currentRecording?.stop()
                     currentRecording = null
@@ -652,63 +751,87 @@ fun ProCameraScreen(
                         object : ImageCapture.OnImageSavedCallback {
                             override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                                 val savedFile = rawFile
-                                    val needsPost = selectedFilterId != "normal" ||
-                                        mode == CameraMode.PORTRAIT ||
-                                        mode == CameraMode.NIGHT ||
-                                        (focusModeEnabled && portraitBlur > 0.08f) ||
-                                        (zoomRatio > hwMaxZoom * 1.04f) ||
-                                        (useFrontCamera && mirrorSelfie) ||
-                                        watermarkEnabled
-                                    if (needsPost) {
-                                        try {
-                                            val bmp = BitmapFactory.decodeFile(rawFile.absolutePath)
-                                            if (bmp != null) {
-                                                var processed = bmp
-                                                if (useFrontCamera && mirrorSelfie) {
-                                                    processed = CanvasRenderEngine.transformBitmap(processed, flipH = true)
-                                                }
-                                                if (mode == CameraMode.NIGHT) {
-                                                    processed = ColorGradingEngine.enhanceNightPhoto(processed)
-                                                }
-                                                // Apply hybrid digital zoom crop when zoomed above hardware lens max (up to 50x)
-                                                val extraZoom = (zoomRatio / hwMaxZoom.coerceAtLeast(1f)).coerceAtLeast(1f)
-                                                if (extraZoom > 1.04f) {
-                                                    val cw = (processed.width / extraZoom).toInt().coerceAtLeast(24)
-                                                    val ch = (processed.height / extraZoom).toInt().coerceAtLeast(24)
-                                                    val cx = ((processed.width - cw) / 2).coerceAtLeast(0)
-                                                    val cy = ((processed.height - ch) / 2).coerceAtLeast(0)
-                                                    val cropped = Bitmap.createBitmap(processed, cx, cy, cw, ch)
-                                                    processed = Bitmap.createScaledBitmap(cropped, processed.width, processed.height, true)
-                                                }
-                                                if (!hardwareBokehActive && (mode == CameraMode.PORTRAIT || focusModeEnabled) && portraitBlur > 0.08f) {
-                                                    processed = ColorGradingEngine.applyPortraitBokeh(
-                                                        source = processed,
-                                                        blurAmount = portraitBlur,
-                                                        focusX = if (useFrontCamera && mirrorSelfie) 1f - focusNormX else focusNormX,
-                                                        focusY = focusNormY,
-                                                        subjectWidth = 1.0f
-                                                    )
-                                                }
-                                            if (selectedFilterId != "normal") {
+                                val needsPost = selectedFilterId != "normal" ||
+                                    mode == CameraMode.PORTRAIT ||
+                                    mode == CameraMode.CINEMATIC ||
+                                    mode == CameraMode.NIGHT ||
+                                    (focusModeEnabled && portraitBlur > 0.06f) ||
+                                    (zoomRatio > hwMaxZoom * 1.04f) ||
+                                    (useFrontCamera && mirrorSelfie) ||
+                                    watermarkEnabled
+                                if (!needsPost) {
+                                    lastCapturedUri = Uri.fromFile(savedFile)
+                                    lastCapturedIsVideo = false
+                                    Toast.makeText(context, "Photo captured!", Toast.LENGTH_SHORT).show()
+                                    return
+                                }
+                                val snapBlur = portraitBlur
+                                val snapFocusX = if (useFrontCamera && mirrorSelfie) 1f - focusNormX else focusNormX
+                                val snapFocusY = focusNormY
+                                val snapFilter = selectedFilterId
+                                val snapHwBokeh = hardwareBokehActive
+                                val snapMode = mode
+                                val snapMirror = useFrontCamera && mirrorSelfie
+                                val snapZoom = zoomRatio
+                                val snapHwMax = hwMaxZoom
+                                val snapWatermark = watermarkEnabled
+                                scope.launch(Dispatchers.IO) {
+                                    try {
+                                        val bmp = BitmapFactory.decodeFile(savedFile.absolutePath)
+                                        if (bmp != null) {
+                                            var processed = bmp
+                                            if (snapMirror) {
+                                                processed = CanvasRenderEngine.transformBitmap(processed, flipH = true)
+                                            }
+                                            if (snapMode == CameraMode.NIGHT) {
+                                                processed = ColorGradingEngine.enhanceNightPhoto(processed)
+                                            }
+                                            // Apply hybrid digital zoom crop when zoomed above hardware lens max (up to 50x)
+                                            val extraZoom = (snapZoom / snapHwMax.coerceAtLeast(1f)).coerceAtLeast(1f)
+                                            if (extraZoom > 1.04f) {
+                                                val cw = (processed.width / extraZoom).toInt().coerceAtLeast(24)
+                                                val ch = (processed.height / extraZoom).toInt().coerceAtLeast(24)
+                                                val cx = ((processed.width - cw) / 2).coerceAtLeast(0)
+                                                val cy = ((processed.height - ch) / 2).coerceAtLeast(0)
+                                                val cropped = Bitmap.createBitmap(processed, cx, cy, cw, ch)
+                                                processed = Bitmap.createScaledBitmap(cropped, processed.width, processed.height, true)
+                                            }
+                                            // Real ML Kit person-segmentation background blur scaled by adjustable Depth slider!
+                                            if (!snapHwBokeh && (snapMode == CameraMode.PORTRAIT || snapMode == CameraMode.CINEMATIC || focusModeEnabled) && snapBlur > 0.06f) {
+                                                processed = CameraAiEngine.applyRealPersonPortraitBlur(
+                                                    source = processed,
+                                                    blurAmount = snapBlur,
+                                                    focusX = snapFocusX,
+                                                    focusY = snapFocusY
+                                                )
+                                            }
+                                            if (snapFilter != "normal") {
                                                 processed = ColorGradingEngine.applyToBitmap(
                                                     processed,
-                                                    selectedFilterId,
+                                                    snapFilter,
                                                     1f,
                                                     ColorAdjustments()
                                                 )
                                             }
-                                            if (watermarkEnabled) {
+                                            if (snapWatermark) {
                                                 processed = CanvasRenderEngine.stampWatermark(processed)
                                             }
-                                            FileOutputStream(rawFile).use { fos ->
+                                            FileOutputStream(savedFile).use { fos ->
                                                 processed.compress(Bitmap.CompressFormat.JPEG, 94, fos)
                                             }
                                         }
                                     } catch (_: Exception) {}
+                                    withContext(Dispatchers.Main) {
+                                        lastCapturedUri = Uri.fromFile(savedFile)
+                                        lastCapturedIsVideo = false
+                                        val msg = if (!snapHwBokeh && (snapMode == CameraMode.PORTRAIT || snapMode == CameraMode.CINEMATIC)) {
+                                            "Saved with Depth f/${"%.1f".format(1.4f + (1f - snapBlur) * 14f)}!"
+                                        } else {
+                                            "Photo captured!"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
                                 }
-                                lastCapturedUri = Uri.fromFile(savedFile)
-                                lastCapturedIsVideo = false
-                                Toast.makeText(context, "Photo captured!", Toast.LENGTH_SHORT).show()
                             }
 
                             override fun onError(exception: ImageCaptureException) {
@@ -760,8 +883,8 @@ fun ProCameraScreen(
 
     // Bind CameraX whenever config changes (reuses activeVideoCapture when recording so Front<->Back flip is seamless!)
     LaunchedEffect(
-        hasCameraPerm, mode, useFrontCamera, selectedFps, selectedRes,
-        handGestureEnabled, dualSwapFrontPrimary, proShutterIdx, proIso, proEv, proWb, proFocusDist, cachedExtManager
+        hasCameraPerm, mode, useFrontCamera, selectedFps, selectedRes, stabilizationEnabled,
+        autoSubjectTracking, handGestureEnabled, dualSwapFrontPrimary, proShutterIdx, proIso, proEv, proWb, proFocusDist, cachedExtManager
     ) {
         if (!hasCameraPerm) return@LaunchedEffect
         val future = ProcessCameraProvider.getInstance(context)
@@ -784,10 +907,25 @@ fun ProCameraScreen(
                 } else selectedFps
 
                 val previewBuilder = Preview.Builder()
+                if (stabilizationEnabled && mode != CameraMode.DUAL) {
+                    runCatching { previewBuilder.setPreviewStabilizationEnabled(true) }
+                }
                 val ext = Camera2Interop.Extender(previewBuilder)
+                if (stabilizationEnabled) {
+                    runCatching {
+                        ext.setCaptureRequestOption(
+                            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                        )
+                        ext.setCaptureRequestOption(
+                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                        )
+                    }
+                }
                 if (targetFps >= 60) {
                     ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 60))
-                } else if (mode == CameraMode.VIDEO || mode == CameraMode.TIMELAPSE) {
+                } else if (mode == CameraMode.VIDEO || mode == CameraMode.CINEMATIC || mode == CameraMode.TIMELAPSE) {
                     ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(15, targetFps.coerceAtMost(30)))
                 }
                 if (mode == CameraMode.NIGHT) {
@@ -837,7 +975,7 @@ fun ProCameraScreen(
                     CameraSelector.DEFAULT_BACK_CAMERA
                 }
 
-                val needsVideoCapture = mode == CameraMode.VIDEO || mode == CameraMode.SLOMO || mode == CameraMode.DUAL || isRecording
+                val needsVideoCapture = mode == CameraMode.VIDEO || mode == CameraMode.CINEMATIC || mode == CameraMode.SLOMO || mode == CameraMode.DUAL || isRecording
                 val vc: VideoCapture<Recorder>? = if (isRecording && activeVideoCapture != null) {
                     // Reuse live persistent VideoCapture so Front <-> Back switch doesn't stop recording!
                     activeVideoCapture
@@ -860,9 +998,12 @@ fun ProCameraScreen(
                             .setVideoCapabilitiesSource(Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES)
                             .setQualitySelector(qSelector)
                             .build()
-                        VideoCapture.Builder(recorder)
+                        val vcBuilder = VideoCapture.Builder(recorder)
                             .setDynamicRange(DynamicRange.SDR)
-                            .build()
+                        if (stabilizationEnabled) {
+                            runCatching { vcBuilder.setVideoStabilizationEnabled(true) }
+                        }
+                        vcBuilder.build()
                     } catch (_: Exception) {
                         null
                     }
@@ -876,7 +1017,15 @@ fun ProCameraScreen(
                     groupBuilder.addUseCase(vc)
                 }
 
-                if (handGestureEnabled && mode != CameraMode.DUAL) {
+                val wantSubjectTracking = (autoSubjectTracking || mode == CameraMode.CINEMATIC) && mode != CameraMode.DUAL
+                if (wantSubjectTracking) {
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build().also {
+                            it.setAnalyzer(analysisExecutor, subjectAnalyzer)
+                        }
+                    groupBuilder.addUseCase(analysis)
+                } else if (handGestureEnabled && mode != CameraMode.DUAL) {
                     val analysis = ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build().also {
@@ -994,11 +1143,10 @@ fun ProCameraScreen(
         }, ContextCompat.getMainExecutor(context))
     }
 
-    // Apply zoom ratio immediately on lens tap
+    // Smoothly animate zoom ratio on lens tap (works seamlessly during active video recording!)
     LaunchedEffect(activeLens, activeCamera) {
         val hint = activeLens.zoomHint.coerceIn(hwMinZoom, 50f)
-        zoomRatio = hint
-        activeCamera?.cameraControl?.setZoomRatio(hint.coerceIn(hwMinZoom, hwMaxZoom))
+        smoothZoomTo(hint)
     }
 
     if (!hasCameraPerm) {
@@ -1082,13 +1230,24 @@ fun ProCameraScreen(
                                     focusTapOffset = Offset(event.x, event.y)
                                     val vw = v.width.coerceAtLeast(1).toFloat()
                                     val vh = v.height.coerceAtLeast(1).toFloat()
-                                    focusNormX = (event.x / vw).coerceIn(0.12f, 0.88f)
-                                    focusNormY = (event.y / vh).coerceIn(0.12f, 0.88f)
+                                    val tapNx = (event.x / vw).coerceIn(0.05f, 0.95f)
+                                    val tapNy = (event.y / vh).coerceIn(0.05f, 0.95f)
+                                    // Check if user tapped on a real detected face/body for Cinematic rack-focus lock!
+                                    val hitSubject = trackedSubjects.firstOrNull { s ->
+                                        tapNx in (s.normLeft - 0.04f)..(s.normRight + 0.04f) &&
+                                            tapNy in (s.normTop - 0.04f)..(s.normBottom + 0.04f)
+                                    }
+                                    lockedSubjectId = hitSubject?.id
+                                    focusNormX = (hitSubject?.centerX ?: tapNx).coerceIn(0.08f, 0.92f)
+                                    focusNormY = (hitSubject?.centerY ?: tapNy).coerceIn(0.08f, 0.92f)
                                     showExposureSlider = true
                                     lastTapInteractionMs = System.currentTimeMillis()
-                                    val point = meteringPointFactory.createPoint(event.x, event.y)
+                                    val point = meteringPointFactory.createPoint(
+                                        focusNormX * vw,
+                                        focusNormY * vh
+                                    )
                                     val builder = FocusMeteringAction.Builder(point)
-                                    if (focusLocked || exposureLocked) {
+                                    if (focusLocked || exposureLocked || hitSubject != null) {
                                         builder.disableAutoCancel()
                                     }
                                     activeCamera?.cameraControl?.startFocusAndMetering(builder.build())
@@ -1115,6 +1274,67 @@ fun ProCameraScreen(
                     drawLine(col, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), 1.2f)
                     drawLine(col, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), 1.2f)
                     drawLine(col, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), 1.2f)
+                }
+            }
+
+            // Real ML Kit Face + Full-Body Tracking Corner Brackets (ONLY shown when a real person is detected!)
+            if ((autoSubjectTracking || mode == CameraMode.CINEMATIC) && mode != CameraMode.DUAL && trackedSubjects.isNotEmpty()) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    val faces = trackedSubjects.filter { it.kind == SubjectKind.FACE }
+                    val bodies = trackedSubjects.filter { it.kind == SubjectKind.BODY }
+                    val primaryId = lockedSubjectId
+                        ?: faces.firstOrNull()?.id
+                        ?: bodies.firstOrNull()?.id
+
+                    // Subtle optional body skeleton lines when enabled in Settings
+                    if (showBodySkeleton) {
+                        bodies.forEach { b ->
+                            b.skeletonSegments.forEach { (p1, p2) ->
+                                drawLine(
+                                    color = Color(0xFF26D0E3).copy(alpha = 0.72f),
+                                    start = Offset(p1.x * w, p1.y * h),
+                                    end = Offset(p2.x * w, p2.y * h),
+                                    strokeWidth = 3f,
+                                    cap = StrokeCap.Round
+                                )
+                            }
+                        }
+                    }
+
+                    // Razor-thin iPhone-style corner brackets around real detected faces & bodies
+                    trackedSubjects.forEach { subj ->
+                        if (subj.kind == SubjectKind.BODY && faces.isNotEmpty() && !showBodySkeleton && lockedSubjectId != subj.id) {
+                            return@forEach // Keep UI ultra-clean when face bracket already tracks the person
+                        }
+                        val isPrimary = subj.id == primaryId
+                        val l = subj.normLeft * w
+                        val t = subj.normTop * h
+                        val r = subj.normRight * w
+                        val b = subj.normBottom * h
+                        val bw = (r - l).coerceAtLeast(36f)
+                        val bh = (b - t).coerceAtLeast(36f)
+                        val corner = (minOf(bw, bh) * 0.22f).coerceIn(14f, 36f)
+                        val strokeCol = when {
+                            lockedSubjectId == subj.id -> Color(0xFFFFD60A)
+                            isPrimary -> Color(0xFFFFD60A).copy(alpha = 0.92f)
+                            else -> Color.White.copy(alpha = 0.65f)
+                        }
+                        val sw = if (isPrimary) 3.4f else 2.0f
+                        // Top-left
+                        drawLine(strokeCol, Offset(l, t), Offset(l + corner, t), sw, StrokeCap.Round)
+                        drawLine(strokeCol, Offset(l, t), Offset(l, t + corner), sw, StrokeCap.Round)
+                        // Top-right
+                        drawLine(strokeCol, Offset(r, t), Offset(r - corner, t), sw, StrokeCap.Round)
+                        drawLine(strokeCol, Offset(r, t), Offset(r, t + corner), sw, StrokeCap.Round)
+                        // Bottom-left
+                        drawLine(strokeCol, Offset(l, b), Offset(l + corner, b), sw, StrokeCap.Round)
+                        drawLine(strokeCol, Offset(l, b), Offset(l, b - corner), sw, StrokeCap.Round)
+                        // Bottom-right
+                        drawLine(strokeCol, Offset(r, b), Offset(r - corner, b), sw, StrokeCap.Round)
+                        drawLine(strokeCol, Offset(r, b), Offset(r, b - corner), sw, StrokeCap.Round)
+                    }
                 }
             }
 
@@ -1370,6 +1590,18 @@ fun ProCameraScreen(
                     ) {
                         ratioIdx = (ratioIdx + 1) % frameRatios.size
                     }
+                    CamPill(
+                        text = if (stabilizationEnabled) "Stable" else "Std",
+                        active = stabilizationEnabled,
+                        testTag = "cam_stable_pill"
+                    ) {
+                        stabilizationEnabled = !stabilizationEnabled
+                        Toast.makeText(
+                            context,
+                            if (stabilizationEnabled) "Stabilization ON (EIS + OIS)" else "Stabilization OFF",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                     IconButton(
                         onClick = {
                             flashTorchMode = when (flashTorchMode) {
@@ -1457,15 +1689,34 @@ fun ProCameraScreen(
                     }
                 }
                 if (isFocusActive && mode != CameraMode.DUAL) {
+                    val modeTag = if (mode == CameraMode.CINEMATIC) "CINEMATIC" else "PORTRAIT"
                     Surface(shape = RoundedCornerShape(99.dp), color = Color(0xFFFFC857).copy(alpha = 0.22f), border = BorderStroke(1.dp, Color(0xFFFFC857))) {
                         Text(
-                            text = if (hardwareBokehActive) {
-                                "PORTRAIT • HW BOKEH"
+                            text = if (hardwareBokehActive && mode == CameraMode.PORTRAIT) {
+                                "$modeTag • HW BOKEH"
                             } else {
-                                "PORTRAIT • f/${"%.1f".format(1.4f + (1f - portraitBlur) * 14f)}"
+                                "$modeTag • f/${"%.1f".format(1.4f + (1f - portraitBlur) * 14f)}"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFFFC857),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                if ((autoSubjectTracking || mode == CameraMode.CINEMATIC) && mode != CameraMode.DUAL && trackedSubjects.isNotEmpty()) {
+                    val hasFace = trackedSubjects.any { it.kind == SubjectKind.FACE }
+                    val hasBody = trackedSubjects.any { it.kind == SubjectKind.BODY }
+                    val label = when {
+                        lockedSubjectId != null -> "FOCUS LOCKED"
+                        hasFace && hasBody -> "FACE + BODY"
+                        hasFace -> "FACE TRACK"
+                        else -> "BODY TRACK"
+                    }
+                    Surface(shape = RoundedCornerShape(99.dp), color = Color(0xFFFFD60A).copy(alpha = 0.20f), border = BorderStroke(1.dp, Color(0xFFFFD60A))) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFFD60A),
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
@@ -1616,21 +1867,25 @@ fun ProCameraScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Clean Aperture Slider only in Portrait mode (smooth capture depth control, zero preview lag)
-            AnimatedVisibility(visible = mode == CameraMode.PORTRAIT && !hardwareBokehActive) {
+            // Clean iPhone-style Aperture / Depth Control in Portrait & Cinematic modes
+            AnimatedVisibility(visible = (mode == CameraMode.PORTRAIT && !hardwareBokehActive) || mode == CameraMode.CINEMATIC) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Depth", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.85f))
+                    Text(
+                        if (mode == CameraMode.CINEMATIC) "Blur" else "Depth",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.88f)
+                    )
                     Slider(
                         value = portraitBlur,
                         onValueChange = { portraitBlur = it },
-                        colors = SliderDefaults.colors(thumbColor = Color(0xFFFFC857), activeTrackColor = Color(0xFFFFC857)),
+                        colors = SliderDefaults.colors(thumbColor = Color(0xFFFFD60A), activeTrackColor = Color(0xFFFFD60A)),
                         modifier = Modifier.weight(1f).testTag("cam_focus_blur_slider")
                     )
-                    Text("f/${"%.1f".format(1.4f + (1f - portraitBlur) * 14f)}", style = MonoTimecodeStyle, color = Color(0xFFFFC857))
+                    Text("f/${"%.1f".format(1.4f + (1f - portraitBlur) * 14f)}", style = MonoTimecodeStyle, color = Color(0xFFFFD60A))
                 }
             }
 
@@ -1750,7 +2005,7 @@ fun ProCameraScreen(
                                 .clip(RoundedCornerShape(99.dp))
                                 .clickable {
                                     selectedLensIndex = index
-                                    applyZoomToCamera(lens.zoomHint)
+                                    smoothZoomTo(lens.zoomHint)
                                 }
                                 .testTag("lens_${lens.id}")
                         ) {
@@ -1762,14 +2017,14 @@ fun ProCameraScreen(
                             )
                         }
                     }
-                    listOf(5f, 10f).forEach { z ->
-                        val active = kotlin.math.abs(zoomRatio - z) < 0.6f
+                    listOf(5f, 10f, 20f, 50f).forEach { z ->
+                        val active = abs(zoomRatio - z) < (if (z >= 20f) 2.5f else 0.7f)
                         CamPill(
                             text = "${z.toInt()}×",
                             active = active,
                             testTag = "cam_zoom_${z.toInt()}x"
                         ) {
-                            applyZoomToCamera(z)
+                            smoothZoomTo(z)
                             showZoomSlider = true
                         }
                     }
@@ -1904,7 +2159,7 @@ fun ProCameraScreen(
                         .background(
                             when {
                                 isRecording || isTimelapseRunning -> Color(0xFFE03131)
-                                mode == CameraMode.VIDEO || mode == CameraMode.SLOMO || mode == CameraMode.TIMELAPSE -> Color(0xFFFF4D35)
+                                mode == CameraMode.VIDEO || mode == CameraMode.CINEMATIC || mode == CameraMode.SLOMO || mode == CameraMode.TIMELAPSE -> Color(0xFFFF4D35)
                                 mode == CameraMode.NIGHT -> Color(0xFF748FFC)
                                 else -> Color.White
                             }
@@ -1980,6 +2235,34 @@ fun ProCameraScreen(
                         Icon(Icons.Rounded.Close, contentDescription = "Close")
                     }
                 }
+
+                SettingSwitchRow(
+                    icon = Icons.Rounded.VerifiedUser,
+                    title = "Video Stabilization (EIS + OIS)",
+                    subtitle = "Smooth steady video & preview while walking or zooming",
+                    checked = stabilizationEnabled,
+                    onCheckedChange = { stabilizationEnabled = it }
+                )
+                SettingSwitchRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Auto Face & Body Tracking AF",
+                    subtitle = "Real-time subject tracking & automatic Cinematic rack-focus",
+                    checked = autoSubjectTracking,
+                    onCheckedChange = {
+                        autoSubjectTracking = it
+                        if (!it) {
+                            trackedSubjects = emptyList()
+                            lockedSubjectId = null
+                        }
+                    }
+                )
+                SettingSwitchRow(
+                    icon = Icons.Rounded.AccessibilityNew,
+                    title = "Show Body Tracking Skeleton",
+                    subtitle = "Display live pose joints & body frame overlay on detected people",
+                    checked = showBodySkeleton,
+                    onCheckedChange = { showBodySkeleton = it }
+                )
 
                 SettingSwitchRow(
                     icon = Icons.Rounded.PanTool,

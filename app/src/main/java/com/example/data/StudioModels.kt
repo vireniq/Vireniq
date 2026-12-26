@@ -527,6 +527,7 @@ enum class CameraLensOption(val id: String, val label: String, val zoomHint: Flo
 enum class CameraMode(val label: String) {
     PHOTO("Photo"),
     VIDEO("Video"),
+    CINEMATIC("Cinematic"),
     PORTRAIT("Portrait"),
     NIGHT("Night"),
     TIMELAPSE("Time-Lapse"),
