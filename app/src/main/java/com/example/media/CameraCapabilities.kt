@@ -19,8 +19,19 @@ import androidx.camera.core.ImageProxy
 import com.example.data.CameraLensOption
 import kotlin.math.abs
 
+data class PhysicalLensInfo(
+    val option: CameraLensOption,
+    val cameraId: String?,
+    val zoomLabel: String,
+    val friendlyName: String,
+    val zoomRatioTarget: Float,
+    val isPhysicalSensor: Boolean,
+    val focalLengthMm: Float
+)
+
 data class DeviceCameraSpecs(
     val lenses: List<CameraLensOption>,
+    val physicalLenses: List<PhysicalLensInfo>,
     val supports4K: Boolean,
     val supports60Fps: Boolean,
     val supports120FpsSlowMo: Boolean,
@@ -46,6 +57,15 @@ object CameraCapabilities {
         "1/4" to 250_000_000L
     )
 
+    private data class RawBackCam(
+        val id: String,
+        val focalMm: Float,
+        val eq35mm: Float,
+        val minZoom: Float,
+        val maxZoom: Float,
+        val isLogical: Boolean
+    )
+
     fun inspect(context: Context): DeviceCameraSpecs {
         val pm = context.packageManager
         val hasConcurrent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -65,33 +85,68 @@ object CameraCapabilities {
             var supports120 = false
             var minIso = 100
             var maxIso = 3200
-            var hasUltraWide = false
-            var hasTelephoto = false
 
-            for (cameraId in cm.cameraIdList) {
-                val chars = cm.getCameraCharacteristics(cameraId)
+            val candidateIds = linkedSetOf<String>()
+            for (cid in cm.cameraIdList) {
+                candidateIds.add(cid)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val c = runCatching { cm.getCameraCharacteristics(cid) }.getOrNull()
+                    if (c?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK) {
+                        runCatching {
+                            c.physicalCameraIds.forEach { pid -> candidateIds.add(pid) }
+                        }
+                    }
+                }
+            }
+            val backCams = mutableListOf<RawBackCam>()
+
+            for (cameraId in candidateIds) {
+                val chars = runCatching { cm.getCameraCharacteristics(cameraId) }.getOrNull() ?: continue
                 val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: continue
                 if (facing != CameraCharacteristics.LENS_FACING_BACK) continue
 
+                val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+                val backwardCompat = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)
+                if (!backwardCompat) continue
+
+                val isLogical = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA)
+
+                var camMinZoom = 1.0f
+                var camMaxZoom = 1.0f
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     val zoomRange = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
                     if (zoomRange != null) {
+                        camMinZoom = zoomRange.lower
+                        camMaxZoom = zoomRange.upper
                         minZoom = minOf(minZoom, zoomRange.lower)
                         maxZoom = maxOf(maxZoom, zoomRange.upper)
-                        if (zoomRange.lower <= 0.65f) hasUltraWide = true
-                        if (zoomRange.upper >= 2.0f) hasTelephoto = true
                     }
                 } else {
                     val digital = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+                    camMaxZoom = digital
                     maxZoom = maxOf(maxZoom, digital)
                 }
 
-                // Check physical camera focal lengths for ultra-wide / telephoto lenses
                 val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-                focals?.forEach { fl ->
-                    if (fl < 3.0f) hasUltraWide = true
-                    if (fl > 6.5f) hasTelephoto = true
+                val sensorSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+                val focalMm = focals?.firstOrNull() ?: 4.7f
+                val eq35mm = if (sensorSize != null && sensorSize.width > 0.5f) {
+                    focalMm * (36f / sensorSize.width)
+                } else {
+                    focalMm * 5.2f
                 }
+
+                backCams.add(
+                    RawBackCam(
+                        id = cameraId,
+                        focalMm = focalMm,
+                        eq35mm = eq35mm,
+                        minZoom = camMinZoom,
+                        maxZoom = camMaxZoom,
+                        isLogical = isLogical
+                    )
+                )
 
                 val iso = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
                 if (iso != null) {
@@ -117,15 +172,136 @@ object CameraCapabilities {
                 }
             }
 
-            val lenses = buildList {
-                if (hasUltraWide || minZoom < 0.85f) add(CameraLensOption.ULTRA_WIDE)
-                add(CameraLensOption.WIDE)
-                if (hasTelephoto || maxZoom >= 2f) add(CameraLensOption.TELEPHOTO)
-                if (maxZoom >= 3f) add(CameraLensOption.TELEPHOTO_3X)
+            val mainCam = backCams.firstOrNull()
+            val mainEq = (mainCam?.eq35mm ?: 26f).coerceIn(18f, 36f)
+            val mainMinZ = mainCam?.minZoom ?: minZoom
+            val mainMaxZ = maxOf(mainCam?.maxZoom ?: maxZoom, maxZoom)
+
+            val ultraCam = backCams
+                .filter { it.id != mainCam?.id && it.eq35mm < mainEq * 0.78f }
+                .minByOrNull { it.eq35mm }
+            val teleCams = backCams
+                .filter { it.id != mainCam?.id && it.eq35mm > mainEq * 1.35f }
+                .sortedBy { it.eq35mm }
+
+            val physicalLenses = buildList {
+                // Ultra-Wide: prefer seamless logical zoom if main supports < 0.85x, else direct physical cameraId rebind!
+                if (mainMinZ <= 0.85f) {
+                    val uwLabel = if (mainMinZ <= 0.54f) "0.5×" else "0.6×"
+                    add(
+                        PhysicalLensInfo(
+                            option = CameraLensOption.ULTRA_WIDE,
+                            cameraId = null,
+                            zoomLabel = uwLabel,
+                            friendlyName = "Ultra",
+                            zoomRatioTarget = mainMinZ.coerceIn(0.45f, 0.8f),
+                            isPhysicalSensor = true,
+                            focalLengthMm = ultraCam?.focalMm ?: 1.8f
+                        )
+                    )
+                } else if (ultraCam != null) {
+                    val ratio = (ultraCam.eq35mm / mainEq).coerceIn(0.4f, 0.8f)
+                    add(
+                        PhysicalLensInfo(
+                            option = CameraLensOption.ULTRA_WIDE,
+                            cameraId = ultraCam.id,
+                            zoomLabel = "${"%.1f".format(ratio)}×",
+                            friendlyName = "Ultra",
+                            zoomRatioTarget = 1.0f,
+                            isPhysicalSensor = true,
+                            focalLengthMm = ultraCam.focalMm
+                        )
+                    )
+                }
+
+                // Main / Wide (1x default back camera)
+                add(
+                    PhysicalLensInfo(
+                        option = CameraLensOption.WIDE,
+                        cameraId = null,
+                        zoomLabel = "1×",
+                        friendlyName = "Wide",
+                        zoomRatioTarget = 1.0f,
+                        isPhysicalSensor = true,
+                        focalLengthMm = mainCam?.focalMm ?: 4.7f
+                    )
+                )
+
+                // Physical Telephoto lens(es) when exposed by Camera2
+                if (teleCams.isNotEmpty()) {
+                    val firstTele = teleCams.first()
+                    val tRatio = (firstTele.eq35mm / mainEq).coerceIn(1.5f, 10f)
+                    add(
+                        PhysicalLensInfo(
+                            option = CameraLensOption.TELEPHOTO,
+                            cameraId = firstTele.id,
+                            zoomLabel = "${"%.0f".format(tRatio)}×",
+                            friendlyName = "Tele",
+                            zoomRatioTarget = 1.0f,
+                            isPhysicalSensor = true,
+                            focalLengthMm = firstTele.focalMm
+                        )
+                    )
+                    if (teleCams.size >= 2) {
+                        val secondTele = teleCams[1]
+                        val t2Ratio = (secondTele.eq35mm / mainEq).coerceIn(2.5f, 15f)
+                        add(
+                            PhysicalLensInfo(
+                                option = CameraLensOption.TELEPHOTO_3X,
+                                cameraId = secondTele.id,
+                                zoomLabel = "${"%.0f".format(t2Ratio)}×",
+                                friendlyName = "Tele",
+                                zoomRatioTarget = 1.0f,
+                                isPhysicalSensor = true,
+                                focalLengthMm = secondTele.focalMm
+                            )
+                        )
+                    } else if (mainMaxZ >= 3.0f && tRatio < 2.6f) {
+                        add(
+                            PhysicalLensInfo(
+                                option = CameraLensOption.TELEPHOTO_3X,
+                                cameraId = null,
+                                zoomLabel = "3×",
+                                friendlyName = "Zoom",
+                                zoomRatioTarget = 3.0f,
+                                isPhysicalSensor = false,
+                                focalLengthMm = (mainCam?.focalMm ?: 4.7f) * 3f
+                            )
+                        )
+                    }
+                } else {
+                    if (mainMaxZ >= 2.0f) {
+                        add(
+                            PhysicalLensInfo(
+                                option = CameraLensOption.TELEPHOTO,
+                                cameraId = null,
+                                zoomLabel = "2×",
+                                friendlyName = if (mainCam?.isLogical == true) "Tele" else "Zoom",
+                                zoomRatioTarget = 2.0f,
+                                isPhysicalSensor = mainCam?.isLogical == true,
+                                focalLengthMm = (mainCam?.focalMm ?: 4.7f) * 2f
+                            )
+                        )
+                    }
+                    if (mainMaxZ >= 3.0f) {
+                        add(
+                            PhysicalLensInfo(
+                                option = CameraLensOption.TELEPHOTO_3X,
+                                cameraId = null,
+                                zoomLabel = "3×",
+                                friendlyName = "Zoom",
+                                zoomRatioTarget = 3.0f,
+                                isPhysicalSensor = false,
+                                focalLengthMm = (mainCam?.focalMm ?: 4.7f) * 3f
+                            )
+                        )
+                    }
+                }
             }
 
             DeviceCameraSpecs(
-                lenses = lenses,
+                lenses = physicalLenses.map { it.option },
+                physicalLenses = physicalLenses,
                 supports4K = supports4K,
                 supports60Fps = supports60,
                 supports120FpsSlowMo = supports120,
@@ -194,6 +370,11 @@ object CameraCapabilities {
 
     private fun fallbackSpecs(hasConcurrent: Boolean) = DeviceCameraSpecs(
         lenses = listOf(CameraLensOption.ULTRA_WIDE, CameraLensOption.WIDE, CameraLensOption.TELEPHOTO),
+        physicalLenses = listOf(
+            PhysicalLensInfo(CameraLensOption.ULTRA_WIDE, null, "0.5×", "Ultra", 0.5f, false, 1.8f),
+            PhysicalLensInfo(CameraLensOption.WIDE, null, "1×", "Wide", 1.0f, true, 4.7f),
+            PhysicalLensInfo(CameraLensOption.TELEPHOTO, null, "2×", "Zoom", 2.0f, false, 9.4f)
+        ),
         supports4K = true,
         supports60Fps = true,
         supports120FpsSlowMo = false,

@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
@@ -71,6 +72,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.CenterFocusStrong
@@ -226,8 +228,15 @@ fun ProCameraScreen(
     // Core Camera State
     var mode by remember { mutableStateOf(CameraMode.PHOTO) }
     var useFrontCamera by remember { mutableStateOf(false) }
-    var selectedLensIndex by remember { mutableIntStateOf(cameraSpecs.lenses.indexOfFirst { it == CameraLensOption.WIDE }.coerceAtLeast(0)) }
-    val activeLens = cameraSpecs.lenses.getOrElse(selectedLensIndex) { CameraLensOption.WIDE }
+    val physicalLenses = cameraSpecs.physicalLenses
+    var selectedLensIndex by remember {
+        mutableIntStateOf(physicalLenses.indexOfFirst { it.option == CameraLensOption.WIDE }.coerceAtLeast(0))
+    }
+    val activePhysicalLens = physicalLenses.getOrElse(selectedLensIndex) {
+        physicalLenses.first()
+    }
+    val activeLens = activePhysicalLens.option
+    val activeLensCameraId = if (!useFrontCamera && mode != CameraMode.DUAL) activePhysicalLens.cameraId else null
 
     var selectedFps by remember { mutableIntStateOf(30) }
     var selectedRes by remember { mutableStateOf("1080p") }
@@ -262,6 +271,7 @@ fun ProCameraScreen(
     var showBodySkeleton by remember { mutableStateOf(false) }
     var stabilizationEnabled by remember { mutableStateOf(true) }
     var portraitBlur by remember { mutableFloatStateOf(0.55f) } // 0=f/16 sharp .. 1=f/1.4 creamy bokeh
+    var showBlurSlider by remember { mutableStateOf(true) }
     var focusTapOffset by remember { mutableStateOf<Offset?>(null) }
     var focusNormX by remember { mutableFloatStateOf(0.5f) }
     var focusNormY by remember { mutableFloatStateOf(0.45f) }
@@ -910,6 +920,19 @@ fun ProCameraScreen(
         }
     }
 
+    // Keep hardware min/max zoom bounds live-synced even if zoomState was null right after bind
+    DisposableEffect(activeCamera, lifecycleOwner) {
+        val cam = activeCamera ?: return@DisposableEffect onDispose {}
+        val obs = androidx.lifecycle.Observer<androidx.camera.core.ZoomState> { zs ->
+            hwMinZoom = zs.minZoomRatio.coerceAtLeast(0.4f)
+            hwMaxZoom = zs.maxZoomRatio.coerceAtLeast(1.5f)
+        }
+        cam.cameraInfo.zoomState.observe(lifecycleOwner, obs)
+        onDispose {
+            cam.cameraInfo.zoomState.removeObserver(obs)
+        }
+    }
+
     // Release CameraX & ML Kit analyzers cleanly when leaving Camera tab
     DisposableEffect(Unit) {
         onDispose {
@@ -951,9 +974,9 @@ fun ProCameraScreen(
         }
     }
 
-    // Bind CameraX whenever config changes with a 4-tier hardware-safe fallback ladder
+    // Bind CameraX whenever config or physical lens changes with a 5-tier hardware-safe fallback ladder
     LaunchedEffect(
-        hasCameraPerm, mode, useFrontCamera, selectedFps, selectedRes, stabilizationEnabled,
+        hasCameraPerm, mode, useFrontCamera, activeLensCameraId, selectedFps, selectedRes, stabilizationEnabled,
         autoSubjectTracking, handGestureEnabled, dualSwapFrontPrimary, proShutterIdx, proIso, proEv, proWb, proFocusDist, cameraRetryTick
     ) {
         if (!hasCameraPerm) return@LaunchedEffect
@@ -968,8 +991,22 @@ fun ProCameraScreen(
                 hardwareBokehActive = false
 
                 val wantFront = useFrontCamera || (mode == CameraMode.DUAL && dualSwapFrontPrimary)
+                val targetPhysId = if (!wantFront && mode != CameraMode.DUAL) activeLensCameraId else null
+                val hasPhysicalMatch = targetPhysId != null && runCatching {
+                    provider.availableCameraInfos.any {
+                        Camera2CameraInfo.from(it).cameraId == targetPhysId
+                    }
+                }.getOrDefault(false)
+
                 val primarySelector = when {
                     wantFront && provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                    hasPhysicalMatch && targetPhysId != null -> CameraSelector.Builder()
+                        .addCameraFilter { infos ->
+                            infos.filter {
+                                runCatching { Camera2CameraInfo.from(it).cameraId == targetPhysId }.getOrDefault(false)
+                            }.ifEmpty { infos }
+                        }
+                        .build()
                     provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
                     provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
                     else -> {
@@ -977,7 +1014,7 @@ fun ProCameraScreen(
                         return@addListener
                     }
                 }
-                val resolvedFront = primarySelector == CameraSelector.DEFAULT_FRONT_CAMERA
+                val resolvedFront = wantFront && provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)
 
                 // Query device-supported AE FPS ranges so we NEVER force an unsupported Range that blacks out the sensor
                 val supportedFpsRanges: List<Range<Int>> = runCatching {
@@ -1233,7 +1270,17 @@ fun ProCameraScreen(
                 if (boundCam.cameraInfo.hasFlashUnit()) {
                     runCatching { boundCam.cameraControl.enableTorch(flashTorchMode == FlashTorchMode.TORCH) }
                 }
-                if (abs(zoomRatio - 1f) > 0.05f) {
+                if (hasPhysicalMatch && targetPhysId != null) {
+                    zoomRatio = 1.0f
+                    runCatching { boundCam.cameraControl.setZoomRatio(1.0f.coerceIn(hwMinZoom, hwMaxZoom)) }
+                } else if (targetPhysId != null) {
+                    // Sub-camera is managed inside logical multi-cam; switch via real hardware zoom ratio
+                    val mainFl = physicalLenses.firstOrNull { it.option == CameraLensOption.WIDE }?.focalLengthMm ?: 4.7f
+                    val fallbackRatio = (activePhysicalLens.focalLengthMm / mainFl.coerceAtLeast(0.5f))
+                        .coerceIn(hwMinZoom, hwMaxZoom)
+                    zoomRatio = fallbackRatio
+                    runCatching { boundCam.cameraControl.setZoomRatio(fallbackRatio) }
+                } else if (abs(zoomRatio - 1f) > 0.05f) {
                     runCatching { boundCam.cameraControl.setZoomRatio(zoomRatio.coerceIn(hwMinZoom, hwMaxZoom)) }
                 }
             } catch (e: Exception) {
@@ -1242,11 +1289,15 @@ fun ProCameraScreen(
         }, ContextCompat.getMainExecutor(context))
     }
 
-    // Smoothly animate zoom ratio on lens tap (skip initial mount jump before stream stabilizes)
-    LaunchedEffect(activeLens) {
+    // Smoothly zoom on logical multi-cam lens tap; skip zooming when switching to a separate physical sensor
+    LaunchedEffect(activePhysicalLens) {
         if (activeCamera == null) return@LaunchedEffect
-        val hint = activeLens.zoomHint.coerceIn(hwMinZoom, 50f)
-        smoothZoomTo(hint)
+        if (activePhysicalLens.cameraId != null) {
+            zoomRatio = 1.0f
+        } else {
+            val hint = activePhysicalLens.zoomRatioTarget.coerceIn(hwMinZoom.coerceAtLeast(0.5f), 50f)
+            smoothZoomTo(hint)
+        }
     }
 
     if (!hasCameraPerm) {
@@ -1529,18 +1580,86 @@ fun ProCameraScreen(
                 )
             }
 
-            // Clean iPhone-style transient Tap-to-Focus reticle (fades out after 2.2s unless locked)
-            focusTapOffset?.let { pt ->
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(pt.x.roundToInt() - 32, pt.y.roundToInt() - 32) }
-                        .size(64.dp)
-                        .border(
-                            width = 1.6.dp,
-                            color = if (focusLocked || exposureLocked) Color(0xFFFFD60A) else Color(0xFFFFC857),
-                            shape = RoundedCornerShape(6.dp)
+            // Live Cinematic / Portrait depth-of-field cue centered on subject/focus point
+            if ((mode == CameraMode.CINEMATIC || (mode == CameraMode.PORTRAIT && !hardwareBokehActive)) && portraitBlur > 0.06f && mode != CameraMode.DUAL) {
+                val primarySubject = trackedSubjects.firstOrNull { it.id == lockedSubjectId }
+                    ?: trackedSubjects.firstOrNull { it.kind == SubjectKind.FACE }
+                val cx = primarySubject?.centerX ?: focusNormX
+                val cy = primarySubject?.centerY ?: focusNormY
+                val strength = (portraitBlur * 0.48f).coerceIn(0f, 0.48f)
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val center = Offset(cx * size.width, cy * size.height)
+                    val radius = (minOf(size.width, size.height) * (0.62f - portraitBlur * 0.22f)).coerceAtLeast(90f)
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Transparent,
+                                Color(0xFF0A0A0E).copy(alpha = strength * 0.55f),
+                                Color(0xFF0A0A0E).copy(alpha = strength)
+                            ),
+                            center = center,
+                            radius = radius * 1.45f
                         )
-                )
+                    )
+                    if (showBlurSlider) {
+                        drawCircle(
+                            color = Color(0xFFFFD60A).copy(alpha = 0.28f),
+                            radius = radius * 0.68f,
+                            center = center,
+                            style = Stroke(width = 1.4f)
+                        )
+                    }
+                }
+            }
+
+            // Clean iPhone-style transient Tap-to-Focus reticle + inline AE/AF Lock chip
+            focusTapOffset?.let { pt ->
+                Column(
+                    modifier = Modifier.offset { IntOffset(pt.x.roundToInt() - 40, pt.y.roundToInt() - 32) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .border(
+                                width = 1.6.dp,
+                                color = if (focusLocked || exposureLocked) Color(0xFFFFD60A) else Color(0xFFFFC857),
+                                shape = RoundedCornerShape(6.dp)
+                            )
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(99.dp),
+                        color = if (focusLocked) Color(0xFFFFD60A) else Color.Black.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .clickable {
+                                focusLocked = !focusLocked
+                                exposureLocked = focusLocked
+                                lastTapInteractionMs = System.currentTimeMillis()
+                                if (!focusLocked) {
+                                    activeCamera?.cameraControl?.cancelFocusAndMetering()
+                                } else if (primaryPreviewView.width > 0) {
+                                    val mp = primaryPreviewView.meteringPointFactory.createPoint(
+                                        focusNormX * primaryPreviewView.width,
+                                        focusNormY * primaryPreviewView.height
+                                    )
+                                    activeCamera?.cameraControl?.startFocusAndMetering(
+                                        FocusMeteringAction.Builder(mp).disableAutoCancel().build()
+                                    )
+                                }
+                            }
+                            .testTag("cam_reticle_lock_btn")
+                    ) {
+                        Text(
+                            text = if (focusLocked) "AE/AF LOCKED" else "TAP LOCK",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (focusLocked) Color.Black else Color.White,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
 
             // iPhone-style Vertical Sun / Brightness (EV Exposure) Slider next to Tap-to-Focus Point
@@ -1879,7 +1998,14 @@ fun ProCameraScreen(
                         )
                     }
                 }
-                if (zoomRatio > 1.05f || zoomRatio < 0.95f) {
+                if (activePhysicalLens.cameraId != null || zoomRatio > 1.05f || zoomRatio < 0.95f) {
+                    val isPhysical = activePhysicalLens.isPhysicalSensor && zoomRatio <= hwMaxZoom
+                    val badgeText = when {
+                        zoomRatio > hwMaxZoom -> "${"%.1f".format(zoomRatio)}× HYBRID"
+                        activePhysicalLens.option == CameraLensOption.ULTRA_WIDE && isPhysical -> "${activePhysicalLens.zoomLabel} ULTRA"
+                        (activePhysicalLens.option == CameraLensOption.TELEPHOTO || activePhysicalLens.option == CameraLensOption.TELEPHOTO_3X) && activePhysicalLens.cameraId != null -> "${activePhysicalLens.zoomLabel} TELE"
+                        else -> "${"%.1f".format(zoomRatio)}× ZOOM"
+                    }
                     Surface(
                         shape = RoundedCornerShape(99.dp),
                         color = Color.Black.copy(alpha = 0.62f),
@@ -1887,7 +2013,7 @@ fun ProCameraScreen(
                         modifier = Modifier.clickable { showZoomSlider = !showZoomSlider }
                     ) {
                         Text(
-                            "${"%.1f".format(zoomRatio)}× ${if (zoomRatio > hwMaxZoom) "HYBRID" else "OPTICAL"}",
+                            badgeText,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (zoomRatio > hwMaxZoom) Color(0xFF26D0E3) else Color(0xFFFFC857),
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -2151,10 +2277,20 @@ fun ProCameraScreen(
                             .clip(CircleShape)
                             .clickable {
                                 macroModeEnabled = !macroModeEnabled
+                                val uwIdx = physicalLenses.indexOfFirst { it.option == CameraLensOption.ULTRA_WIDE }
+                                val wideIdx = physicalLenses.indexOfFirst { it.option == CameraLensOption.WIDE }.coerceAtLeast(0)
                                 if (macroModeEnabled) {
-                                    smoothZoomTo(0.5f.coerceAtLeast(hwMinZoom))
+                                    if (uwIdx >= 0) {
+                                        selectedLensIndex = uwIdx
+                                        if (physicalLenses[uwIdx].cameraId == null) {
+                                            smoothZoomTo(physicalLenses[uwIdx].zoomRatioTarget)
+                                        }
+                                    } else {
+                                        smoothZoomTo(hwMinZoom.coerceAtLeast(0.5f))
+                                    }
                                     Toast.makeText(context, "Macro close-up mode ON", Toast.LENGTH_SHORT).show()
                                 } else {
+                                    selectedLensIndex = wideIdx
                                     smoothZoomTo(1.0f)
                                 }
                             }
@@ -2172,15 +2308,15 @@ fun ProCameraScreen(
                 }
             }
 
-            // Clean iPhone-style Aperture / Depth Control in Portrait & Cinematic modes
-            AnimatedVisibility(visible = (mode == CameraMode.PORTRAIT && !hardwareBokehActive) || mode == CameraMode.CINEMATIC) {
+            // Clean iPhone-style Aperture / Blur Control in Portrait & Cinematic modes
+            AnimatedVisibility(visible = showBlurSlider && ((mode == CameraMode.PORTRAIT && !hardwareBokehActive) || mode == CameraMode.CINEMATIC)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        if (mode == CameraMode.CINEMATIC) "Blur" else "Depth",
+                        if (mode == CameraMode.CINEMATIC) "Bg Blur" else "Depth",
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White.copy(alpha = 0.88f)
                     )
@@ -2286,20 +2422,18 @@ fun ProCameraScreen(
                 }
             }
 
-            // Clean iPhone-style Lens Selector (clearly labeled: Ultra-Wide, Main, Tele 2×, Tele 3×)
+            // Real Physical Multi-Lens Selector (Ultra-Wide, Wide/Main, Telephoto + quick zoom stops)
             if (!useFrontCamera) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    cameraSpecs.lenses.forEachIndexed { index, lens ->
-                        val selected = index == selectedLensIndex && kotlin.math.abs(zoomRatio - lens.zoomHint) < 0.35f
-                        val friendlyName = when (lens) {
-                            CameraLensOption.ULTRA_WIDE -> "Ultra"
-                            CameraLensOption.WIDE -> "Main"
-                            CameraLensOption.TELEPHOTO -> "Tele"
-                            CameraLensOption.TELEPHOTO_3X -> "Tele"
+                    physicalLenses.forEachIndexed { index, lens ->
+                        val selected = if (lens.cameraId != null) {
+                            index == selectedLensIndex
+                        } else {
+                            index == selectedLensIndex && kotlin.math.abs(zoomRatio - lens.zoomRatioTarget) < 0.4f
                         }
                         Surface(
                             shape = RoundedCornerShape(99.dp),
@@ -2310,25 +2444,34 @@ fun ProCameraScreen(
                                 .clip(RoundedCornerShape(99.dp))
                                 .clickable {
                                     selectedLensIndex = index
-                                    smoothZoomTo(lens.zoomHint)
+                                    if (lens.cameraId != null) {
+                                        Toast.makeText(context, "Switching to ${lens.zoomLabel} ${lens.friendlyName} lens", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        smoothZoomTo(lens.zoomRatioTarget)
+                                    }
                                 }
-                                .testTag("lens_${lens.id}")
+                                .testTag("lens_${lens.option.id}")
                         ) {
                             Text(
-                                text = "${lens.label} $friendlyName",
+                                text = "${lens.zoomLabel} ${lens.friendlyName}",
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (selected) Color.Black else Color.White,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
                     }
-                    listOf(5f, 10f, 20f, 50f).forEach { z ->
-                        val active = abs(zoomRatio - z) < (if (z >= 20f) 2.5f else 0.7f)
+                    listOf(5f, 10f, 20f).forEach { z ->
+                        val active = activePhysicalLens.cameraId == null && abs(zoomRatio - z) < (if (z >= 20f) 2.5f else 0.7f)
                         CamPill(
                             text = "${z.toInt()}×",
                             active = active,
                             testTag = "cam_zoom_${z.toInt()}x"
                         ) {
+                            val wideIdx = physicalLenses.indexOfFirst { it.option == CameraLensOption.WIDE }.coerceAtLeast(0)
+                            if (activePhysicalLens.cameraId != null) {
+                                selectedLensIndex = wideIdx
+                            }
                             smoothZoomTo(z)
                             showZoomSlider = true
                         }
@@ -2427,30 +2570,67 @@ fun ProCameraScreen(
                     }
                 }
 
-                // Slot 2: Clean AF/AE Lock toggle (zero fake yellow overlay)
-                IconButton(
-                    onClick = {
-                        focusLocked = !focusLocked
-                        exposureLocked = focusLocked
-                        if (!focusLocked) {
-                            activeCamera?.cameraControl?.cancelFocusAndMetering()
-                        } else if (primaryPreviewView.width > 0) {
-                            val pt = primaryPreviewView.meteringPointFactory.createPoint(
-                                focusNormX * primaryPreviewView.width,
-                                focusNormY * primaryPreviewView.height
-                            )
-                            activeCamera?.cameraControl?.startFocusAndMetering(
-                                FocusMeteringAction.Builder(pt).disableAutoCancel().build()
-                            )
-                        }
-                    },
-                    modifier = Modifier.testTag("cam_focus_btn")
-                ) {
-                    Icon(
-                        imageVector = if (focusLocked) Icons.Rounded.Lock else Icons.Rounded.CenterFocusStrong,
-                        contentDescription = if (focusLocked) "Unlock autofocus and exposure" else "Lock autofocus and exposure",
-                        tint = if (focusLocked) Color(0xFFFFD60A) else Color.White
-                    )
+                // Slot 2: Clear context-aware control — Blur (f/x.x) in Cinematic/Portrait, labeled AE/AF Lock otherwise
+                if (mode == CameraMode.CINEMATIC || mode == CameraMode.PORTRAIT) {
+                    Column(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showBlurSlider = !showBlurSlider }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .testTag("cam_focus_btn"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.BlurOn,
+                            contentDescription = "Toggle background blur slider",
+                            tint = if (showBlurSlider) Color(0xFFFFD60A) else Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "f/${"%.1f".format(1.4f + (1f - portraitBlur) * 14f)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (showBlurSlider) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.85f)
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                focusLocked = !focusLocked
+                                exposureLocked = focusLocked
+                                if (!focusLocked) {
+                                    activeCamera?.cameraControl?.cancelFocusAndMetering()
+                                } else if (primaryPreviewView.width > 0) {
+                                    val pt = primaryPreviewView.meteringPointFactory.createPoint(
+                                        focusNormX * primaryPreviewView.width,
+                                        focusNormY * primaryPreviewView.height
+                                    )
+                                    activeCamera?.cameraControl?.startFocusAndMetering(
+                                        FocusMeteringAction.Builder(pt).disableAutoCancel().build()
+                                    )
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .testTag("cam_focus_btn"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (focusLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                            contentDescription = if (focusLocked) "Unlock autofocus and exposure" else "Lock autofocus and exposure",
+                            tint = if (focusLocked) Color(0xFFFFD60A) else Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = if (focusLocked) "LOCKED" else "AE/AF",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (focusLocked) Color(0xFFFFD60A) else Color.White.copy(alpha = 0.78f)
+                        )
+                    }
                 }
 
                 // Main Shutter Button
