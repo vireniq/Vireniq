@@ -53,6 +53,7 @@ import com.example.media.DeviceEncoderCaps
 import com.example.media.GifAndTtsEngine
 import com.example.media.MediaExportEngine
 import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +62,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.UUID
 
 sealed interface AiUiState {
     data object Idle : AiUiState
@@ -213,6 +216,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             ProjectKind.PHOTO -> StudioTab.PHOTO
             ProjectKind.AUDIO -> StudioTab.MUSIC
         }
+        if (kind == ProjectKind.VIDEO && mediaUri != null) {
+            val firstClipId = proj.clips.firstOrNull()?.id
+            if (firstClipId != null) {
+                resolveAndApplyVideoDuration(proj.id, firstClipId, mediaUri)
+            }
+        }
+    }
+
+    private fun resolveAndApplyVideoDuration(projectId: String, clipId: String, uri: Uri) {
+        viewModelScope.launch {
+            val durMs = withContext(Dispatchers.IO) {
+                val mmr = android.media.MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(getApplication(), uri)
+                    mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()
+                        ?.coerceIn(500L, 600_000L)
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    runCatching { mmr.release() }
+                }
+            } ?: return@launch
+            if (_currentProject.value.id != projectId) return@launch
+            mutate(recordHistory = false) { p ->
+                p.copy(clips = p.clips.map { if (it.id == clipId) it.copy(startMs = 0L, endMs = durMs) else it })
+            }
+        }
     }
 
     private var activeDraftDeleted = false
@@ -362,6 +393,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setCanvasCorner(dp: Float) = mutate(recordHistory = false) { it.copy(canvasCornerDp = dp.coerceIn(0f, 36f)) }
 
+    fun removeCanvas() = mutate {
+        it.copy(
+            canvasStyle = CanvasStyle.NONE,
+            canvasColorHex = "#000000",
+            canvasBlurAmount = 0f,
+            canvasPaddingDp = 0f,
+            canvasCornerDp = 0f,
+            topFadeMask = 0f,
+            bottomFadeMask = 0f,
+            bgReplaceUriString = null,
+            bgRemoved = false,
+            videoFitMode = VideoFitMode.FILL,
+            videoZoom = 1f,
+            videoPanX = 0f,
+            videoPanY = 0f,
+            rotationDeg = 0f
+        )
+    }
+
     fun setVideoFitMode(mode: VideoFitMode) = mutate {
         it.copy(
             videoFitMode = mode,
@@ -476,7 +526,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // --- Speed Curve, Video FX, Beat Sync ---
     fun setSpeedCurve(curve: SpeedCurvePreset) = mutate { it.copy(speedCurve = curve) }
 
-    fun setVideoFx(fx: VideoFxPreset) = mutate { it.copy(videoFx = fx) }
+    fun setVideoFx(fx: VideoFxPreset) = mutate {
+        if (fx == VideoFxPreset.NONE) {
+            it.copy(videoFx = fx, videoFxStartMs = 0L, videoFxEndMs = 0L)
+        } else {
+            it.copy(videoFx = fx)
+        }
+    }
+
+    fun setVideoFxTiming(startMs: Long, endMs: Long) = mutate(recordHistory = false) {
+        val total = it.totalDurationMs.coerceAtLeast(1000L)
+        val s = startMs.coerceIn(0L, (total - 300L).coerceAtLeast(0L))
+        val e = endMs.coerceIn(s + 300L, total)
+        it.copy(videoFxStartMs = s, videoFxEndMs = e)
+    }
 
     fun setVideoFxIntensity(value: Float) = mutate(recordHistory = false) {
         it.copy(videoFxIntensity = value.coerceIn(0.15f, 1f))
@@ -525,10 +588,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun updateRetouch(retouch: BeautyRetouch) = mutate(recordHistory = false) { it.copy(retouch = retouch) }
 
     fun setBgReplaceUri(uri: Uri?) = mutate {
-        it.copy(
-            bgReplaceUriString = uri?.toString(),
-            bgRemoved = if (uri != null) true else it.bgRemoved
-        )
+        if (uri != null) {
+            it.copy(
+                bgReplaceUriString = uri.toString(),
+                bgRemoved = true,
+                canvasPaddingDp = if (it.canvasPaddingDp < 8f) 14f else it.canvasPaddingDp,
+                canvasCornerDp = if (it.canvasCornerDp < 4f) 12f else it.canvasCornerDp
+            )
+        } else {
+            it.copy(
+                bgReplaceUriString = null,
+                bgRemoved = false
+            )
+        }
     }
 
     fun setCropBounds(left: Float, top: Float, right: Float, bottom: Float) = mutate(recordHistory = false) {
@@ -683,8 +755,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun setPhotoUri(uri: Uri) = mutate { it.copy(photoUriString = uri.toString(), kind = ProjectKind.PHOTO) }
 
     fun addVideoClip(uri: Uri, label: String = "Clip", layerTrack: Int = 0) {
+        val newClipId = UUID.randomUUID().toString().take(8)
+        val projectId = _currentProject.value.id
         mutate { p ->
             val newClip = VideoClip(
+                id = newClipId,
                 label = if (layerTrack == 1) "Overlay" else "$label ${p.clips.count { it.layerTrack == 0 } + 1}",
                 uriString = uri.toString(),
                 startMs = 0L,
@@ -693,6 +768,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
             p.copy(clips = p.clips + newClip)
         }
+        resolveAndApplyVideoDuration(projectId, newClipId, uri)
         showMessage(if (layerTrack == 1) "Overlay layer added" else "Clip added to timeline")
     }
 
@@ -702,12 +778,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val idx = p.clips.indexOfFirst { it.id == clipId }
             if (idx == -1) return@mutate p
             val c = p.clips[idx]
-            val mid = (c.startMs + ((playhead.coerceIn(800L, (c.endMs - c.startMs).coerceAtLeast(1600L) - 800L))))
+            val mainClips = p.clips.filter { it.layerTrack == 0 }
+            var clipTimelineStart = 0L
+            for (mc in mainClips) {
+                if (mc.id == c.id) break
+                clipTimelineStart += mc.durationMs
+            }
+            val localOffset = (playhead - clipTimelineStart).coerceIn(0L, c.durationMs)
+            val candidate = c.startMs + localOffset
+            val mid = candidate
                 .takeIf { it in (c.startMs + 400L)..(c.endMs - 400L) }
                 ?: (c.startMs + c.endMs) / 2L
             if (mid <= c.startMs + 300L || mid >= c.endMs - 300L) return@mutate p
             val first = c.copy(endMs = mid)
-            val second = c.copy(id = "${c.id}_b", label = "${c.label} B", startMs = mid)
+            val second = c.copy(
+                id = "c_${UUID.randomUUID().toString().take(8)}",
+                label = "${c.label} B",
+                startMs = mid
+            )
             val newList = p.clips.toMutableList().apply {
                 set(idx, first)
                 add(idx + 1, second)
@@ -773,9 +861,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun replaceClipUri(clipId: String, uri: Uri) {
+        val projectId = _currentProject.value.id
         mutate { p ->
             p.copy(clips = p.clips.map { if (it.id == clipId) it.copy(uriString = uri.toString()) else it })
         }
+        resolveAndApplyVideoDuration(projectId, clipId, uri)
         showMessage("Clip replaced")
     }
 
@@ -901,7 +991,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val splitPeakIdx = peaks.size / 2
         val a = t.copy(trimEndMs = mid, waveformPeaks = peaks.take(splitPeakIdx).ifEmpty { peaks })
         val b = t.copy(
-            id = "${t.id}_b",
+            id = "a_${UUID.randomUUID().toString().take(8)}",
             label = "${t.label} B",
             startOffsetMs = t.startOffsetMs + (mid - t.trimStartMs),
             trimStartMs = mid,

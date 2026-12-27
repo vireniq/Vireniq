@@ -22,6 +22,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.Contrast
 import androidx.media3.effect.FrameDropEffect
+import androidx.media3.effect.HslAdjustment
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
@@ -179,6 +180,17 @@ object MediaExportEngine {
             baseVideoEffects += Contrast(contrastDelta)
         }
 
+        val satAdj = ((combinedAdj.saturation - 1f) * 100f).coerceIn(-100f, 100f)
+        val lightAdj = (combinedAdj.brightness * 55f).coerceIn(-100f, 100f)
+        val hueDeg = (combinedAdj.hue * 45f).coerceIn(-180f, 180f)
+        if (kotlin.math.abs(satAdj) > 2f || kotlin.math.abs(lightAdj) > 2f || kotlin.math.abs(hueDeg) > 1f) {
+            baseVideoEffects += HslAdjustment.Builder()
+                .adjustHue(hueDeg)
+                .adjustSaturation(satAdj)
+                .adjustLightness(lightAdj)
+                .build()
+        }
+
         val evScale = 2.0.pow(combinedAdj.exposure.toDouble()).toFloat()
         val rScale = (evScale * (1f + combinedAdj.warmth * 0.25f)).coerceIn(0.4f, 2f)
         val gScale = (evScale * (1f - combinedAdj.tint * 0.18f)).coerceIn(0.4f, 2f)
@@ -193,7 +205,12 @@ object MediaExportEngine {
 
         var canvasCutoutRect: android.graphics.RectF? = null
         var canvasBlurSource: Bitmap? = null
-        if (project.videoFitMode == VideoFitMode.FIT || project.canvasPaddingDp > 0.5f) {
+        val needsCutout = project.videoFitMode == VideoFitMode.FIT ||
+            project.canvasPaddingDp > 0.5f ||
+            project.canvasCornerDp > 0.5f ||
+            project.maskShape != com.example.data.MaskShape.NONE ||
+            !project.bgReplaceUriString.isNullOrBlank()
+        if (needsCutout) {
             val firstUri = mainClips.firstOrNull()?.uriString?.let { Uri.parse(it) }
             if (firstUri != null) {
                 val mmr = android.media.MediaMetadataRetriever()
@@ -229,6 +246,21 @@ object MediaExportEngine {
             }
         }
 
+        val overlayClipPips = project.clips
+            .filter { it.layerTrack == 1 && !it.uriString.isNullOrBlank() }
+            .map { ovClip ->
+                com.example.data.PipOverlayItem(
+                    id = ovClip.id,
+                    label = ovClip.label,
+                    uriString = ovClip.uriString,
+                    isVideo = !ovClip.frozen,
+                    posX = 0.5f,
+                    posY = 0.5f,
+                    scale = 0.55f,
+                    opacity = ovClip.opacity,
+                    maskShape = com.example.data.PipMaskShape.ROUNDED
+                )
+            }
         val overlayEffect = CanvasRenderEngine.buildOverlayBitmap(
             width = targetWidth,
             height = evenTargetHeight,
@@ -237,7 +269,7 @@ object MediaExportEngine {
             includeWatermark = config.includeWatermark,
             doodles = project.doodles,
             context = context,
-            pips = project.pips,
+            pips = project.pips + overlayClipPips,
             videoFx = project.videoFx,
             videoFxIntensity = project.videoFxIntensity,
             customWatermarkText = config.customWatermarkText,
@@ -249,7 +281,11 @@ object MediaExportEngine {
             canvasColorHex = project.canvasColorHex,
             canvasGradientIndex = project.canvasGradientIndex,
             canvasBlurAmount = project.canvasBlurAmount,
-            canvasBlurSource = canvasBlurSource
+            canvasBlurSource = canvasBlurSource,
+            bgReplaceUriString = project.bgReplaceUriString,
+            canvasCornerDp = project.canvasCornerDp,
+            maskShape = project.maskShape,
+            vignette = combinedAdj.vignette
         )
         canvasBlurSource?.let { if (!it.isRecycled) it.recycle() }
         val stabZoom = when (project.stabilizeLevel) {
@@ -293,8 +329,8 @@ object MediaExportEngine {
                 )
                 .build()
             val clipProcessors = mutableListOf<AudioProcessor>()
-            val clipSpeed = clip.speed.coerceIn(0.5f, 2.5f)
-            if (kotlin.math.abs(clipSpeed - 1f) > 0.05f) {
+            val clipSpeed = clip.speed.coerceIn(0.2f, 4.0f)
+            if (kotlin.math.abs(clipSpeed - 1f) > 0.04f) {
                 clipProcessors += SonicAudioProcessor().apply { setSpeed(clipSpeed) }
             }
             EditedMediaItem.Builder(mediaItem)

@@ -9,6 +9,7 @@ import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.util.Range
 import android.view.MotionEvent
+import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -347,16 +348,19 @@ fun ProCameraScreen(
     var currentRecording by remember { mutableStateOf<Recording?>(null) }
     var dualStatusNote by remember { mutableStateOf<String?>(null) }
     var dualHardwareActive by remember { mutableStateOf(false) }
+    var cameraErrorMessage by remember { mutableStateOf<String?>(null) }
+    var cameraStreamReady by remember { mutableStateOf(false) }
+    var cameraRetryTick by remember { mutableIntStateOf(0) }
 
     val primaryPreviewView = remember {
         PreviewView(context).apply {
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
     val secondaryPreviewView = remember {
         PreviewView(context).apply {
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
@@ -892,79 +896,147 @@ fun ProCameraScreen(
         onDispose { voiceTrigger.stop() }
     }
 
-    // Bind CameraX whenever config changes (reuses activeVideoCapture when recording so Front<->Back flip is seamless!)
+    // Observe live PreviewView stream state so we never stay stuck on a silent black screen
+    DisposableEffect(primaryPreviewView, lifecycleOwner) {
+        val obs = androidx.lifecycle.Observer<PreviewView.StreamState> { state ->
+            cameraStreamReady = (state == PreviewView.StreamState.STREAMING)
+            if (cameraStreamReady) {
+                cameraErrorMessage = null
+            }
+        }
+        primaryPreviewView.previewStreamState.observe(lifecycleOwner, obs)
+        onDispose {
+            primaryPreviewView.previewStreamState.removeObserver(obs)
+        }
+    }
+
+    // Release CameraX & ML Kit analyzers cleanly when leaving Camera tab
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { subjectAnalyzer.close() }
+            runCatching { analysisExecutor.shutdown() }
+            runCatching {
+                val p = ProcessCameraProvider.getInstance(context).get()
+                if (!isRecording) p.unbindAll()
+            }
+        }
+    }
+
+    // Load ExtensionsManager lazily ONCE without triggering a double unbind/rebind race on startup
+    LaunchedEffect(hasCameraPerm) {
+        if (!hasCameraPerm || cachedExtManager != null) return@LaunchedEffect
+        val providerFuture = ProcessCameraProvider.getInstance(context)
+        providerFuture.addListener({
+            runCatching {
+                val p = providerFuture.get()
+                val extFuture = ExtensionsManager.getInstanceAsync(context, p)
+                extFuture.addListener({
+                    runCatching { cachedExtManager = extFuture.get() }
+                }, ContextCompat.getMainExecutor(context))
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    // If camera permission is granted but no frame arrives within 4s, switch COMPATIBLE <-> retry cleanly once
+    LaunchedEffect(hasCameraPerm, cameraRetryTick, useFrontCamera, mode) {
+        if (!hasCameraPerm) return@LaunchedEffect
+        delay(4200L)
+        if (!cameraStreamReady && cameraErrorMessage == null) {
+            if (primaryPreviewView.implementationMode == PreviewView.ImplementationMode.PERFORMANCE) {
+                primaryPreviewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                cameraRetryTick++
+            } else {
+                cameraErrorMessage = "Camera preview took too long to start. Tap Retry to re-open the lens."
+            }
+        }
+    }
+
+    // Bind CameraX whenever config changes with a 4-tier hardware-safe fallback ladder
     LaunchedEffect(
         hasCameraPerm, mode, useFrontCamera, selectedFps, selectedRes, stabilizationEnabled,
-        autoSubjectTracking, handGestureEnabled, dualSwapFrontPrimary, proShutterIdx, proIso, proEv, proWb, proFocusDist, cachedExtManager
+        autoSubjectTracking, handGestureEnabled, dualSwapFrontPrimary, proShutterIdx, proIso, proEv, proWb, proFocusDist, cameraRetryTick
     ) {
         if (!hasCameraPerm) return@LaunchedEffect
+        cameraErrorMessage = null
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
                 val provider = future.get()
-                if (cachedExtManager == null) {
-                    val extFuture = ExtensionsManager.getInstanceAsync(context, provider)
-                    extFuture.addListener({
-                        runCatching { cachedExtManager = extFuture.get() }
-                    }, ContextCompat.getMainExecutor(context))
-                }
                 provider.unbindAll()
                 dualStatusNote = null
                 dualHardwareActive = false
                 hardwareBokehActive = false
 
-                val targetFps = if (mode == CameraMode.SLOMO) {
-                    if (cameraSpecs.supports120FpsSlowMo) 120 else 60
-                } else selectedFps
+                val wantFront = useFrontCamera || (mode == CameraMode.DUAL && dualSwapFrontPrimary)
+                val primarySelector = when {
+                    wantFront && provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                    provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+                    provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+                    else -> {
+                        cameraErrorMessage = "No camera hardware detected on this device."
+                        return@addListener
+                    }
+                }
+                val resolvedFront = primarySelector == CameraSelector.DEFAULT_FRONT_CAMERA
 
-                val previewBuilder = Preview.Builder()
-                if (stabilizationEnabled && mode != CameraMode.DUAL) {
-                    runCatching { previewBuilder.setPreviewStabilizationEnabled(true) }
-                }
-                val ext = Camera2Interop.Extender(previewBuilder)
-                if (stabilizationEnabled) {
-                    runCatching {
-                        ext.setCaptureRequestOption(
-                            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
-                        )
-                        ext.setCaptureRequestOption(
-                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
-                        )
+                // Query device-supported AE FPS ranges so we NEVER force an unsupported Range that blacks out the sensor
+                val supportedFpsRanges: List<Range<Int>> = runCatching {
+                    val cm = context.getSystemService(android.content.Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+                    val targetFacing = if (resolvedFront) android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT
+                    else android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+                    val id = cm.cameraIdList.firstOrNull { cid ->
+                        cm.getCameraCharacteristics(cid).get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) == targetFacing
                     }
-                }
-                if (targetFps >= 60) {
-                    ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(30, 60))
-                } else if (mode == CameraMode.VIDEO || mode == CameraMode.CINEMATIC || mode == CameraMode.TIMELAPSE) {
-                    ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(15, targetFps.coerceAtMost(30)))
-                }
-                if (mode == CameraMode.NIGHT) {
-                    ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, 2)
-                }
-                if (mode == CameraMode.PRO) {
-                    val shutterNs = cameraSpecs.shutterSpeedOptionsNs.getOrNull(proShutterIdx)?.second ?: 0L
-                    if (shutterNs > 0L) {
-                        ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-                        ext.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, shutterNs)
-                        ext.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, proIso)
-                    } else {
-                        ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, proEv)
+                    if (id != null) {
+                        cm.getCameraCharacteristics(id)
+                            .get(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                            ?.toList()
+                            .orEmpty()
+                    } else emptyList()
+                }.getOrDefault(emptyList())
+
+                fun buildPreview(withInteropOptions: Boolean): Preview {
+                    val pb = Preview.Builder()
+                    if (withInteropOptions) {
+                        val ext = Camera2Interop.Extender(pb)
+                        val targetFps = if (mode == CameraMode.SLOMO) {
+                            if (cameraSpecs.supports120FpsSlowMo) 120 else 60
+                        } else selectedFps
+                        if (targetFps >= 60) {
+                            val best60 = supportedFpsRanges.firstOrNull { it.upper >= 60 && it.lower <= 30 }
+                                ?: supportedFpsRanges.firstOrNull { it.upper >= 60 }
+                            if (best60 != null) {
+                                ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, best60)
+                            }
+                        }
+                        if (mode == CameraMode.NIGHT) {
+                            ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, 2)
+                        }
+                        if (mode == CameraMode.PRO) {
+                            val shutterNs = cameraSpecs.shutterSpeedOptionsNs.getOrNull(proShutterIdx)?.second ?: 0L
+                            if (shutterNs > 0L) {
+                                ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                                ext.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, shutterNs)
+                                ext.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, proIso)
+                            } else {
+                                ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, proEv)
+                            }
+                            val awbMode = when (proWb) {
+                                "Day" -> CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT
+                                "Cloud" -> CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT
+                                "Tungsten" -> CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT
+                                else -> CaptureRequest.CONTROL_AWB_MODE_AUTO
+                            }
+                            ext.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, awbMode)
+                            if (proFocusDist > 0.05f) {
+                                ext.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                                ext.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, proFocusDist * 8f)
+                            }
+                        }
                     }
-                    val awbMode = when (proWb) {
-                        "Day" -> CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT
-                        "Cloud" -> CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT
-                        "Tungsten" -> CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT
-                        else -> CaptureRequest.CONTROL_AWB_MODE_AUTO
+                    return pb.build().also {
+                        it.setSurfaceProvider(primaryPreviewView.surfaceProvider)
                     }
-                    ext.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, awbMode)
-                    if (proFocusDist > 0.05f) {
-                        ext.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                        ext.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, proFocusDist * 8f)
-                    }
-                }
-                val preview = previewBuilder.build().also {
-                    it.setSurfaceProvider(primaryPreviewView.surfaceProvider)
                 }
 
                 val ic = ImageCapture.Builder()
@@ -979,20 +1051,12 @@ fun ProCameraScreen(
                     .build()
                 activeImageCapture = ic
 
-                val useFront = useFrontCamera || (mode == CameraMode.DUAL && dualSwapFrontPrimary)
-                val primarySelector = if (useFront) {
-                    CameraSelector.DEFAULT_FRONT_CAMERA
-                } else {
-                    CameraSelector.DEFAULT_BACK_CAMERA
-                }
-
                 val needsVideoCapture = mode == CameraMode.VIDEO || mode == CameraMode.CINEMATIC || mode == CameraMode.SLOMO || mode == CameraMode.DUAL || isRecording
                 val vc: VideoCapture<Recorder>? = if (isRecording && activeVideoCapture != null) {
-                    // Reuse live persistent VideoCapture so Front <-> Back switch doesn't stop recording!
                     activeVideoCapture
-                } else if (needsVideoCapture && provider.hasCamera(primarySelector)) {
+                } else if (needsVideoCapture) {
                     try {
-                        val profileSupport = CameraCapabilities.detectVideoProfileSupport(context, useFront)
+                        val profileSupport = CameraCapabilities.detectVideoProfileSupport(context, resolvedFront)
                         val orderedQualities = buildList {
                             if (selectedRes == "4K" && profileSupport.has4KProfile) add(Quality.UHD)
                             if (profileSupport.has1080pProfile) add(Quality.FHD)
@@ -1003,18 +1067,13 @@ fun ProCameraScreen(
                             orderedQualities,
                             FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
                         )
-                        // Always use CODEC_CAPABILITIES so CameraX inspects MediaCodecList directly
-                        // instead of missing/incomplete CamcorderProfile EncoderProfiles tables.
                         val recorder = Recorder.Builder()
                             .setVideoCapabilitiesSource(Recorder.VIDEO_CAPABILITIES_SOURCE_CODEC_CAPABILITIES)
                             .setQualitySelector(qSelector)
                             .build()
-                        val vcBuilder = VideoCapture.Builder(recorder)
+                        VideoCapture.Builder(recorder)
                             .setDynamicRange(DynamicRange.SDR)
-                        if (stabilizationEnabled) {
-                            runCatching { vcBuilder.setVideoStabilizationEnabled(true) }
-                        }
-                        vcBuilder.build()
+                            .build()
                     } catch (_: Exception) {
                         null
                     }
@@ -1023,14 +1082,9 @@ fun ProCameraScreen(
                 }
                 activeVideoCapture = vc
 
-                val groupBuilder = UseCaseGroup.Builder().addUseCase(preview).addUseCase(ic)
-                if (needsVideoCapture && vc != null) {
-                    groupBuilder.addUseCase(vc)
-                }
-
                 val wantSubjectTracking = (autoSubjectTracking || mode == CameraMode.CINEMATIC) && mode != CameraMode.DUAL
                 val wantPalmGesture = handGestureEnabled && mode != CameraMode.DUAL
-                if (wantSubjectTracking || wantPalmGesture) {
+                val analysis: ImageAnalysis? = if (wantSubjectTracking || wantPalmGesture) {
                     val palmAnalyzer = if (wantPalmGesture) {
                         CameraCapabilities.HandGestureAnalyzer {
                             scope.launch {
@@ -1043,7 +1097,7 @@ fun ProCameraScreen(
                             }
                         }
                     } else null
-                    val analysis = ImageAnalysis.Builder()
+                    ImageAnalysis.Builder()
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build().also { ia ->
                             if (wantSubjectTracking && palmAnalyzer != null) {
@@ -1057,10 +1111,8 @@ fun ProCameraScreen(
                                 ia.setAnalyzer(analysisExecutor, palmAnalyzer)
                             }
                         }
-                    groupBuilder.addUseCase(analysis)
-                }
+                } else null
 
-                // Helper to resolve CameraX hardware extensions (real Portrait Bokeh / Night) without blocking main thread
                 val extSelector = if (mode == CameraMode.PORTRAIT || mode == CameraMode.NIGHT) {
                     val extMgr = cachedExtManager
                     if (extMgr != null) {
@@ -1069,27 +1121,32 @@ fun ProCameraScreen(
                             if (extMgr.isExtensionAvailable(primarySelector, extMode)) {
                                 if (mode == CameraMode.PORTRAIT) hardwareBokehActive = true
                                 extMgr.getExtensionEnabledCameraSelector(primarySelector, extMode)
-                            } else {
-                                primarySelector
-                            }
+                            } else primarySelector
                         } catch (_: Exception) {
                             primarySelector
                         }
-                    } else {
-                        primarySelector
+                    } else primarySelector
+                } else primarySelector
+
+                fun tryBindGroup(selector: CameraSelector, previewUc: Preview, useVc: Boolean, useAnalysis: Boolean): Camera? {
+                    return try {
+                        provider.unbindAll()
+                        val gb = UseCaseGroup.Builder().addUseCase(previewUc).addUseCase(ic)
+                        if (useVc && vc != null) gb.addUseCase(vc)
+                        if (useAnalysis && analysis != null) gb.addUseCase(analysis)
+                        provider.bindToLifecycle(lifecycleOwner, selector, gb.build())
+                    } catch (_: Exception) {
+                        null
                     }
-                } else {
-                    primarySelector
                 }
 
-                // Dual Concurrent Front + Back camera binding using real device pair from availableConcurrentCameraInfos
+                // Dual Concurrent Front + Back camera binding
+                var boundCam: Camera? = null
                 if (mode == CameraMode.DUAL) {
-                    var boundDual = false
                     try {
                         val pair = provider.availableConcurrentCameraInfos.firstOrNull { infos ->
-                            val hasBack = infos.any { it.lensFacing == CameraSelector.LENS_FACING_BACK }
-                            val hasFront = infos.any { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
-                            hasBack && hasFront
+                            infos.any { it.lensFacing == CameraSelector.LENS_FACING_BACK } &&
+                                infos.any { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
                         }
                         if (pair != null) {
                             val backInfo = pair.first { it.lensFacing == CameraSelector.LENS_FACING_BACK }
@@ -1100,65 +1157,94 @@ fun ProCameraScreen(
                                     .build()
                             val firstSel = selectorFor(if (dualSwapFrontPrimary) frontInfo else backInfo)
                             val secondSel = selectorFor(if (dualSwapFrontPrimary) backInfo else frontInfo)
-                            val secondaryPreview = Preview.Builder().build().also {
+                            val p1 = buildPreview(withInteropOptions = false)
+                            val p2 = Preview.Builder().build().also {
                                 it.setSurfaceProvider(secondaryPreviewView.surfaceProvider)
                             }
-                            val primaryGroupBuilder = UseCaseGroup.Builder().addUseCase(preview)
-                            if (vc != null) {
-                                primaryGroupBuilder.addUseCase(vc)
-                            }
-                            val singleCfg = ConcurrentCamera.SingleCameraConfig(
-                                firstSel,
-                                primaryGroupBuilder.build(),
-                                lifecycleOwner
-                            )
+                            val pg = UseCaseGroup.Builder().addUseCase(p1).apply { if (vc != null) addUseCase(vc) }.build()
+                            val singleCfg = ConcurrentCamera.SingleCameraConfig(firstSel, pg, lifecycleOwner)
                             val secondCfg = ConcurrentCamera.SingleCameraConfig(
                                 secondSel,
-                                UseCaseGroup.Builder().addUseCase(secondaryPreview).build(),
+                                UseCaseGroup.Builder().addUseCase(p2).build(),
                                 lifecycleOwner
                             )
                             val cc = provider.bindToLifecycle(listOf(singleCfg, secondCfg))
-                            activeCamera = cc.cameras.firstOrNull()
-                            dualHardwareActive = true
-                            boundDual = true
+                            boundCam = cc.cameras.firstOrNull()
+                            dualHardwareActive = boundCam != null
                         }
                     } catch (_: Exception) {
                         dualHardwareActive = false
                     }
-                    if (!boundDual) {
-                        dualStatusNote = "Dual camera stream isn't supported by this phone's camera hardware"
-                        activeCamera = provider.bindToLifecycle(lifecycleOwner, primarySelector, groupBuilder.build())
+                    if (boundCam == null) {
+                        dualStatusNote = "Dual stream isn't supported on this device; showing single camera."
                     }
-                } else {
-                    activeCamera = provider.bindToLifecycle(lifecycleOwner, extSelector, groupBuilder.build())
                 }
 
-                // Sync device hardware zoom limits & exposure compensation limits
-                activeCamera?.cameraInfo?.zoomState?.value?.let { zs ->
+                // 4-tier hardware-safe binding ladder so the screen is NEVER silently black
+                if (boundCam == null) {
+                    val pFull = buildPreview(withInteropOptions = true)
+                    // Tier 1: Full requested use cases with optional extension
+                    boundCam = tryBindGroup(extSelector, pFull, useVc = needsVideoCapture, useAnalysis = analysis != null)
+                }
+                if (boundCam == null) {
+                    // Tier 2: Drop OEM Extension selector (BOKEH/NIGHT often crash on Xiaomi/Redmi/Realme)
+                    hardwareBokehActive = false
+                    boundCam = tryBindGroup(primarySelector, buildPreview(withInteropOptions = true), useVc = needsVideoCapture, useAnalysis = analysis != null)
+                }
+                if (boundCam == null) {
+                    // Tier 3: Drop ImageAnalysis (prevents 4-stream crash on LEVEL_LIMITED / LEGACY devices)
+                    boundCam = tryBindGroup(primarySelector, buildPreview(withInteropOptions = false), useVc = needsVideoCapture, useAnalysis = false)
+                }
+                if (boundCam == null) {
+                    // Tier 4: Bare guaranteed Preview + ImageCapture only (works on virtually 100% of Android phones)
+                    activeVideoCapture = null
+                    boundCam = tryBindGroup(primarySelector, buildPreview(withInteropOptions = false), useVc = false, useAnalysis = false)
+                }
+                if (boundCam == null) {
+                    // Tier 5: Ultra-minimal bare Preview only
+                    try {
+                        provider.unbindAll()
+                        val barePreview = Preview.Builder().build().also {
+                            it.setSurfaceProvider(primaryPreviewView.surfaceProvider)
+                        }
+                        boundCam = provider.bindToLifecycle(lifecycleOwner, primarySelector, barePreview)
+                    } catch (e: Exception) {
+                        cameraErrorMessage = "Could not open camera: ${e.localizedMessage ?: "hardware busy or unavailable"}"
+                        return@addListener
+                    }
+                }
+
+                activeCamera = boundCam
+
+                // Sync device hardware zoom & exposure limits safely
+                boundCam.cameraInfo.zoomState.value?.let { zs ->
                     hwMinZoom = zs.minZoomRatio.coerceAtLeast(0.4f)
                     hwMaxZoom = zs.maxZoomRatio.coerceAtLeast(1.5f)
                 }
-                activeCamera?.cameraInfo?.exposureState?.let { es ->
+                boundCam.cameraInfo.exposureState.let { es ->
                     if (es.isExposureCompensationSupported) {
                         exposureMinIdx = es.exposureCompensationRange.lower
                         exposureMaxIdx = es.exposureCompensationRange.upper
                         exposureStepEv = es.exposureCompensationStep.toFloat().coerceAtLeast(0.1f)
                         exposureIndex = exposureIndex.coerceIn(exposureMinIdx, exposureMaxIdx)
-                        activeCamera?.cameraControl?.setExposureCompensationIndex(exposureIndex)
+                        runCatching { boundCam.cameraControl.setExposureCompensationIndex(exposureIndex) }
                     }
                 }
-                if (activeCamera?.cameraInfo?.hasFlashUnit() == true) {
-                    runCatching { activeCamera?.cameraControl?.enableTorch(flashTorchMode == FlashTorchMode.TORCH) }
+                if (boundCam.cameraInfo.hasFlashUnit()) {
+                    runCatching { boundCam.cameraControl.enableTorch(flashTorchMode == FlashTorchMode.TORCH) }
                 }
-                activeCamera?.cameraControl?.setZoomRatio(
-                    zoomRatio.coerceIn(hwMinZoom, hwMaxZoom)
-                )
-            } catch (_: Exception) {}
+                if (abs(zoomRatio - 1f) > 0.05f) {
+                    runCatching { boundCam.cameraControl.setZoomRatio(zoomRatio.coerceIn(hwMinZoom, hwMaxZoom)) }
+                }
+            } catch (e: Exception) {
+                cameraErrorMessage = "Camera error: ${e.localizedMessage ?: "failed to start preview"}"
+            }
         }, ContextCompat.getMainExecutor(context))
     }
 
-    // Smoothly animate zoom ratio on lens tap (works seamlessly during active video recording!)
-    LaunchedEffect(activeLens, activeCamera) {
+    // Smoothly animate zoom ratio on lens tap (skip initial mount jump before stream stabilizes)
+    LaunchedEffect(activeLens) {
+        if (activeCamera == null) return@LaunchedEffect
         val hint = activeLens.zoomHint.coerceIn(hwMinZoom, 50f)
         smoothZoomTo(hint)
     }
@@ -1237,6 +1323,7 @@ fun ProCameraScreen(
                 }
                 AndroidView(
                     factory = {
+                        (primaryPreviewView.parent as? ViewGroup)?.removeView(primaryPreviewView)
                         primaryPreviewView.apply {
                             setOnTouchListener { v, event ->
                                 pinchDetector.onTouchEvent(event)
@@ -1246,7 +1333,6 @@ fun ProCameraScreen(
                                     val vh = v.height.coerceAtLeast(1).toFloat()
                                     val tapNx = (event.x / vw).coerceIn(0.05f, 0.95f)
                                     val tapNy = (event.y / vh).coerceIn(0.05f, 0.95f)
-                                    // Check if user tapped on a real detected face/body for Cinematic rack-focus lock!
                                     val hitSubject = trackedSubjects.firstOrNull { s ->
                                         tapNx in (s.normLeft - 0.04f)..(s.normRight + 0.04f) &&
                                             tapNy in (s.normTop - 0.04f)..(s.normBottom + 0.04f)
@@ -1271,13 +1357,93 @@ fun ProCameraScreen(
                             }
                         }
                     },
+                    update = { view ->
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                            if (selectedFilterId != "normal" && view.implementationMode == PreviewView.ImplementationMode.COMPATIBLE) {
+                                val adj = ColorGradingEngine.presetById(selectedFilterId).adjustments
+                                val cm = ColorGradingEngine.buildAndroidColorMatrix(adj)
+                                view.setRenderEffect(
+                                    android.graphics.RenderEffect.createColorFilterEffect(
+                                        android.graphics.ColorMatrixColorFilter(cm)
+                                    )
+                                )
+                            } else {
+                                view.setRenderEffect(null)
+                            }
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = digitalScale
-                            scaleY = digitalScale
+                        .let { mod ->
+                            if (digitalScale > 1.02f) {
+                                mod.graphicsLayer {
+                                    scaleX = digitalScale
+                                    scaleY = digitalScale
+                                }
+                            } else mod
                         }
                 )
+            }
+
+            // Clear camera startup / error fallback UI so user NEVER stares at a silent black box
+            if (cameraErrorMessage != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0E0F13).copy(alpha = 0.92f))
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.PhotoCamera,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.size(38.dp)
+                        )
+                        Text(
+                            text = cameraErrorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White
+                        )
+                        Button(
+                            onClick = {
+                                cameraErrorMessage = null
+                                primaryPreviewView.implementationMode =
+                                    if (primaryPreviewView.implementationMode == PreviewView.ImplementationMode.PERFORMANCE) {
+                                        PreviewView.ImplementationMode.COMPATIBLE
+                                    } else {
+                                        PreviewView.ImplementationMode.PERFORMANCE
+                                    }
+                                cameraRetryTick++
+                            },
+                            shape = RoundedCornerShape(99.dp),
+                            modifier = Modifier.testTag("camera_retry_btn")
+                        ) {
+                            Text("Retry Camera")
+                        }
+                    }
+                }
+            } else if (!cameraStreamReady) {
+                Box(
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(99.dp),
+                        color = Color.Black.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
+                    ) {
+                        Text(
+                            text = "Starting camera...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.88f),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                }
             }
 
             // Live Gridlines Overlay
@@ -1510,26 +1676,32 @@ fun ProCameraScreen(
                 }
             }
 
-            // Filter live tint cue overlay
+            // Filter live preview cue overlay (uses real RenderEffect in TextureView mode on API 31+, tint cue otherwise)
             if (selectedFilterId != "normal") {
-                val preset = ColorGradingEngine.presetById(selectedFilterId).adjustments
-                val tintColor = when {
-                    preset.saturation < 0.1f -> Color.Black.copy(alpha = 0.25f)
-                    preset.warmth > 0.15f -> Color(0xFFFFA94D).copy(alpha = 0.14f)
-                    preset.warmth < -0.15f -> Color(0xFF4DABF7).copy(alpha = 0.14f)
-                    preset.tint > 0.1f -> Color(0xFFE599F7).copy(alpha = 0.12f)
-                    else -> Color(0xFF26D0E3).copy(alpha = 0.09f)
+                val usingHardwareMatrix = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+                    primaryPreviewView.implementationMode == PreviewView.ImplementationMode.COMPATIBLE
+                if (!usingHardwareMatrix) {
+                    val preset = ColorGradingEngine.presetById(selectedFilterId).adjustments
+                    val tintColor = when {
+                        preset.saturation < 0.12f -> Color(0xFF141418).copy(alpha = 0.42f)
+                        preset.warmth > 0.12f -> Color(0xFFFFA94D).copy(alpha = 0.18f)
+                        preset.warmth < -0.12f -> Color(0xFF4DABF7).copy(alpha = 0.18f)
+                        preset.tint > 0.08f -> Color(0xFFE599F7).copy(alpha = 0.14f)
+                        preset.contrast > 1.15f -> Color(0xFF18141E).copy(alpha = 0.18f)
+                        else -> Color(0xFFFFD60A).copy(alpha = 0.10f)
+                    }
+                    Box(modifier = Modifier.fillMaxSize().background(tintColor))
                 }
-                Box(modifier = Modifier.fillMaxSize().background(tintColor))
                 Surface(
                     modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
                     shape = RoundedCornerShape(8.dp),
-                    color = Color.Black.copy(alpha = 0.6f)
+                    color = Color.Black.copy(alpha = 0.68f),
+                    border = BorderStroke(0.6.dp, IosAmber.copy(alpha = 0.45f))
                 ) {
                     Text(
-                        "LUT: ${ColorGradingEngine.presetById(selectedFilterId).name}",
+                        "Filter: ${ColorGradingEngine.presetById(selectedFilterId).name}${if (!usingHardwareMatrix) " · tint" else ""}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF26D0E3),
+                        color = IosAmber,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -2513,21 +2685,25 @@ private fun DualCameraViewport(
     secondaryView: PreviewView,
     swapFrontPrimary: Boolean
 ) {
+    fun detach(view: PreviewView): PreviewView {
+        (view.parent as? ViewGroup)?.removeView(view)
+        return view
+    }
     when (layout) {
         DualCameraLayout.SPLIT_TOP_BOTTOM -> Column(Modifier.fillMaxSize()) {
-            AndroidView({ primaryView }, modifier = Modifier.weight(1f).fillMaxWidth())
+            AndroidView({ detach(primaryView) }, modifier = Modifier.weight(1f).fillMaxWidth())
             Box(Modifier.fillMaxWidth().height(2.dp).background(Color.White))
-            AndroidView({ secondaryView }, modifier = Modifier.weight(1f).fillMaxWidth())
+            AndroidView({ detach(secondaryView) }, modifier = Modifier.weight(1f).fillMaxWidth())
         }
 
         DualCameraLayout.SPLIT_LEFT_RIGHT -> Row(Modifier.fillMaxSize()) {
-            AndroidView({ primaryView }, modifier = Modifier.weight(1f).fillMaxHeight())
+            AndroidView({ detach(primaryView) }, modifier = Modifier.weight(1f).fillMaxHeight())
             Box(Modifier.width(2.dp).fillMaxHeight().background(Color.White))
-            AndroidView({ secondaryView }, modifier = Modifier.weight(1f).fillMaxHeight())
+            AndroidView({ detach(secondaryView) }, modifier = Modifier.weight(1f).fillMaxHeight())
         }
 
         DualCameraLayout.FULL_ROUND_PIP -> Box(Modifier.fillMaxSize()) {
-            AndroidView({ primaryView }, modifier = Modifier.fillMaxSize())
+            AndroidView({ detach(primaryView) }, modifier = Modifier.fillMaxSize())
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -2536,12 +2712,12 @@ private fun DualCameraViewport(
                     .clip(CircleShape)
                     .border(3.dp, Color.White, CircleShape)
             ) {
-                AndroidView({ secondaryView }, modifier = Modifier.fillMaxSize())
+                AndroidView({ detach(secondaryView) }, modifier = Modifier.fillMaxSize())
             }
         }
 
         DualCameraLayout.FULL_RECT_PIP -> Box(Modifier.fillMaxSize()) {
-            AndroidView({ primaryView }, modifier = Modifier.fillMaxSize())
+            AndroidView({ detach(primaryView) }, modifier = Modifier.fillMaxSize())
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -2550,14 +2726,14 @@ private fun DualCameraViewport(
                     .clip(RoundedCornerShape(18.dp))
                     .border(2.5.dp, Color.White, RoundedCornerShape(18.dp))
             ) {
-                AndroidView({ secondaryView }, modifier = Modifier.fillMaxSize())
+                AndroidView({ detach(secondaryView) }, modifier = Modifier.fillMaxSize())
             }
         }
 
         DualCameraLayout.STACKED_FRAME -> Box(Modifier.fillMaxSize().background(Color(0xFF0C0C10)).padding(14.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
-                AndroidView({ primaryView }, modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(20.dp)))
-                AndroidView({ secondaryView }, modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(20.dp)))
+                AndroidView({ detach(primaryView) }, modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(20.dp)))
+                AndroidView({ detach(secondaryView) }, modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(20.dp)))
             }
         }
     }

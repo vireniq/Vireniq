@@ -28,6 +28,7 @@ enum class AspectRatioPreset(val id: String, val label: String, val ratio: Float
 }
 
 enum class CanvasStyle(val label: String) {
+    NONE("None"),
     BLUR("Blur"),
     SOLID("Solid"),
     GRADIENT("Gradient")
@@ -562,6 +563,8 @@ data class StudioProject(
     val speedCurve: SpeedCurvePreset = SpeedCurvePreset.NORMAL,
     val videoFx: VideoFxPreset = VideoFxPreset.NONE,
     val videoFxIntensity: Float = 0.7f,
+    val videoFxStartMs: Long = 0L,
+    val videoFxEndMs: Long = 0L,
     val beatMarkersMs: List<Long> = emptyList(),
     val clips: List<VideoClip> = emptyList(),
     val pips: List<PipOverlayItem> = emptyList(),

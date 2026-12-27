@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
@@ -34,6 +36,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -46,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.BeautyRetouch
 import com.example.data.HslAdjustment
@@ -139,33 +143,77 @@ fun BeautyRetouchPanel(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(Color(0xFF14161C))
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Skin Retouch & BG Replace", style = MaterialTheme.typography.titleSmall)
-            FilterChip(
-                selected = false,
-                onClick = { onChange(BeautyRetouch()) },
-                label = { Text("Reset") }
+            Text(
+                "Skin Retouch & BG Replace",
+                style = MaterialTheme.typography.titleSmall,
+                color = Color.White,
+                fontWeight = FontWeight.Bold
             )
+            Surface(
+                shape = RoundedCornerShape(99.dp),
+                color = Color(0xFF20232C),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(99.dp))
+                    .clickable { onChange(BeautyRetouch()) }
+            ) {
+                Text(
+                    "Reset",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Button(
                 onClick = { bgPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                shape = RoundedCornerShape(12.dp),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = Color(0xFF0E0F13)
+                ),
                 modifier = Modifier.testTag("pick_bg_replace_btn")
             ) {
                 Icon(Icons.Rounded.Image, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(5.dp))
-                Text(if (bgReplaceUri == null) "Replace BG Photo" else "Change BG Photo")
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (bgReplaceUri == null) "Replace BG Photo" else "Change BG Photo",
+                    fontWeight = FontWeight.Bold
+                )
             }
             if (bgReplaceUri != null) {
-                OutlinedButton(onClick = { onPickBgReplace(null) }) { Text("Clear BG") }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFFF3B5C).copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, Color(0xFFFF3B5C).copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onPickBgReplace(null) }
+                ) {
+                    Text(
+                        "Clear BG",
+                        color = Color(0xFFFF8FA3),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                    )
+                }
             }
         }
         StudioSliderRow("Skin Smooth", retouch.smooth, 0f..1f, "${(retouch.smooth * 100).roundToInt()}%", { onChange(retouch.copy(smooth = it)) })

@@ -361,7 +361,7 @@ fun PhotoStudioScreen(
                             )
                         )
                     }
-                    CanvasStyle.SOLID -> Unit
+                    CanvasStyle.SOLID, CanvasStyle.NONE -> Unit
                 }
 
                 Box(

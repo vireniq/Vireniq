@@ -86,12 +86,15 @@ fun VideoTimelineBar(
     selectedClipId: String?,
     activeTransitionClipId: String? = null,
     playheadMs: Long,
+    effectStartMs: Long? = null,
+    effectEndMs: Long? = null,
     onSelectClip: (String) -> Unit,
     onAddClipClick: () -> Unit = {},
     onToggleMuteAllClips: () -> Unit = {},
     onSwapClip: (String, Int) -> Unit = { _, _ -> },
     onTrimClip: (String, Long, Long) -> Unit = { _, _, _ -> },
     onTransitionClick: (String) -> Unit,
+    onFxTrimEnd: (Long) -> Unit = {},
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -406,6 +409,67 @@ fun VideoTimelineBar(
                                         Icon(Icons.Rounded.Layers, contentDescription = null, tint = InShotYellow, modifier = Modifier.size(12.dp))
                                         Text(clip.label, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // Live Effect (FX) Track Bar — grows from effectStartMs, tappable & right-edge trimmable
+                    if (project.videoFx != com.example.data.VideoFxPreset.NONE) {
+                        val fxStart = (effectStartMs ?: project.videoFxStartMs).coerceIn(0L, totalMs)
+                        val rawEnd = effectEndMs ?: project.videoFxEndMs.takeIf { it > fxStart } ?: maxOf(fxStart + 1800L, playheadMs)
+                        val fxEnd = rawEnd.coerceIn((fxStart + 400L).coerceAtMost(totalMs), totalMs)
+                        val startOffsetPx = with(density) { ((fxStart / 1000f) * pxPerSecDp).dp.toPx() }.roundToInt()
+                        val widthDp = (((fxEnd - fxStart) / 1000f) * pxPerSecDp).dp.coerceAtLeast(64.dp)
+                        val pxPerSecFloat = with(density) { pxPerSecDp.dp.toPx() }.coerceAtLeast(1f)
+                        Box(modifier = Modifier.height(24.dp).fillMaxWidth()) {
+                            Surface(
+                                modifier = Modifier
+                                    .offset { IntOffset(startOffsetPx, 0) }
+                                    .width(widthDp)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onSeek(fxStart) },
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0xFF9C4DFF).copy(alpha = 0.36f),
+                                border = BorderStroke(1.dp, Color(0xFFC084FC))
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "FX · ${project.videoFx.label}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFF3E8FF),
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(start = 7.dp, end = 4.dp)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(12.dp)
+                                            .fillMaxHeight()
+                                            .background(Color(0xFFC084FC).copy(alpha = 0.72f))
+                                            .pointerInput(fxStart, fxEnd, pxPerSecFloat, totalMs) {
+                                                var dragAccumPx = 0f
+                                                detectHorizontalDragGestures(
+                                                    onDragStart = { dragAccumPx = 0f },
+                                                    onHorizontalDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        dragAccumPx += dragAmount
+                                                        val deltaMs = ((dragAccumPx / pxPerSecFloat) * 1000f).toLong()
+                                                        if (kotlin.math.abs(deltaMs) >= 60L) {
+                                                            dragAccumPx = 0f
+                                                            val nextEnd = (fxEnd + deltaMs).coerceIn((fxStart + 400L).coerceAtMost(totalMs), totalMs)
+                                                            onFxTrimEnd(nextEnd)
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                    )
                                 }
                             }
                         }

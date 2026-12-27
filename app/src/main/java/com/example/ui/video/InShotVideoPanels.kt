@@ -100,8 +100,10 @@ val InShotCardBg = Color(0xFF20232C)
 fun InShotEffectPickerPanel(
     activeFx: VideoFxPreset,
     intensity: Float,
+    isPlaying: Boolean = false,
     onSelectFx: (VideoFxPreset) -> Unit,
-    onIntensityChange: (Float) -> Unit
+    onIntensityChange: (Float) -> Unit,
+    onReplayFx: () -> Unit = {}
 ) {
     val categories = remember { listOf("Basic", "Glitch", "Vibrate", "Shake", "Twist", "Fade", "Atmos") }
     var activeCat by remember {
@@ -119,7 +121,15 @@ fun InShotEffectPickerPanel(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
             items(categories) { cat ->
                 val selected = activeCat == cat
                 Surface(
@@ -136,6 +146,27 @@ fun InShotEffectPickerPanel(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+                }
+            }
+            if (activeFx != VideoFxPreset.NONE) {
+                Surface(
+                    shape = RoundedCornerShape(99.dp),
+                    color = Color(0xFF9C4DFF).copy(alpha = 0.24f),
+                    border = BorderStroke(1.dp, Color(0xFFC084FC)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(99.dp))
+                        .clickable(onClick = onReplayFx)
+                        .testTag("fx_replay_btn")
+                ) {
+                    Text(
+                        text = if (isPlaying) "● Live" else "↻ Replay",
+                        color = Color(0xFFE9D5FF),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             }

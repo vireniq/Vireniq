@@ -47,8 +47,13 @@ class ProjectRepository(private val dao: ProjectDao) {
         put("aspectRatio", p.aspectRatio.id)
         put("canvasStyle", p.canvasStyle.name)
         put("canvasColorHex", p.canvasColorHex)
+        put("canvasBlurAmount", p.canvasBlurAmount.toDouble())
+        put("canvasGradientIndex", p.canvasGradientIndex)
         put("canvasPaddingDp", p.canvasPaddingDp.toDouble())
         put("canvasCornerDp", p.canvasCornerDp.toDouble())
+        put("topFadeMask", p.topFadeMask.toDouble())
+        put("bottomFadeMask", p.bottomFadeMask.toDouble())
+        put("fadeMaskColorHex", p.fadeMaskColorHex)
         put("videoFitMode", p.videoFitMode.name)
         put("videoZoom", p.videoZoom.toDouble())
         put("videoPanX", p.videoPanX.toDouble())
@@ -66,6 +71,8 @@ class ProjectRepository(private val dao: ProjectDao) {
         put("speedCurve", p.speedCurve.name)
         put("videoFx", p.videoFx.name)
         put("videoFxIntensity", p.videoFxIntensity.toDouble())
+        put("videoFxStartMs", p.videoFxStartMs)
+        put("videoFxEndMs", p.videoFxEndMs)
         put("beatMarkersMs", JSONArray(p.beatMarkersMs))
         put("hsl", JSONObject().apply {
             put("reds", p.hsl.reds.toDouble())
@@ -138,6 +145,11 @@ class ProjectRepository(private val dao: ProjectDao) {
                     put("transitionAfter", c.transitionAfter.name)
                     put("transitionDurationMs", c.transitionDurationMs)
                     put("layerTrack", c.layerTrack)
+                    put("inAnimation", c.inAnimation.name)
+                    put("outAnimation", c.outAnimation.name)
+                    put("comboAnimation", c.comboAnimation.name)
+                    put("loopAnimation", c.loopAnimation.name)
+                    put("animDurationMs", c.animDurationMs)
                 })
             }
         })
@@ -291,7 +303,12 @@ class ProjectRepository(private val dao: ProjectDao) {
                     it.name == c.optString("transitionAfter")
                 } ?: TransitionType.CROSSFADE,
                 transitionDurationMs = c.optLong("transitionDurationMs", 500L),
-                layerTrack = c.optInt("layerTrack", 0)
+                layerTrack = c.optInt("layerTrack", 0),
+                inAnimation = ClipAnimationPreset.entries.firstOrNull { it.name == c.optString("inAnimation") } ?: ClipAnimationPreset.NONE,
+                outAnimation = ClipAnimationPreset.entries.firstOrNull { it.name == c.optString("outAnimation") } ?: ClipAnimationPreset.NONE,
+                comboAnimation = ClipAnimationPreset.entries.firstOrNull { it.name == c.optString("comboAnimation") } ?: ClipAnimationPreset.NONE,
+                loopAnimation = ClipAnimationPreset.entries.firstOrNull { it.name == c.optString("loopAnimation") } ?: ClipAnimationPreset.NONE,
+                animDurationMs = c.optLong("animDurationMs", 600L)
             )
         }
 
@@ -451,8 +468,13 @@ class ProjectRepository(private val dao: ProjectDao) {
                 it.name == j.optString("canvasStyle")
             } ?: CanvasStyle.BLUR,
             canvasColorHex = j.optString("canvasColorHex", "#0C0C10"),
-            canvasPaddingDp = j.optDouble("canvasPaddingDp", 12.0).toFloat(),
-            canvasCornerDp = j.optDouble("canvasCornerDp", 16.0).toFloat(),
+            canvasBlurAmount = j.optDouble("canvasBlurAmount", 0.65).toFloat().coerceIn(0f, 1f),
+            canvasGradientIndex = j.optInt("canvasGradientIndex", 0),
+            canvasPaddingDp = j.optDouble("canvasPaddingDp", 0.0).toFloat(),
+            canvasCornerDp = j.optDouble("canvasCornerDp", 0.0).toFloat(),
+            topFadeMask = j.optDouble("topFadeMask", 0.0).toFloat().coerceIn(0f, 1f),
+            bottomFadeMask = j.optDouble("bottomFadeMask", 0.0).toFloat().coerceIn(0f, 1f),
+            fadeMaskColorHex = j.optString("fadeMaskColorHex", "#000000"),
             videoFitMode = VideoFitMode.entries.firstOrNull { it.name == j.optString("videoFitMode") } ?: VideoFitMode.FIT,
             videoZoom = j.optDouble("videoZoom", 1.0).toFloat().coerceIn(0.35f, 4.0f),
             videoPanX = j.optDouble("videoPanX", 0.0).toFloat().coerceIn(-1.5f, 1.5f),
@@ -486,6 +508,8 @@ class ProjectRepository(private val dao: ProjectDao) {
             speedCurve = SpeedCurvePreset.entries.firstOrNull { it.name == j.optString("speedCurve") } ?: SpeedCurvePreset.NORMAL,
             videoFx = VideoFxPreset.entries.firstOrNull { it.name == j.optString("videoFx") } ?: VideoFxPreset.NONE,
             videoFxIntensity = j.optDouble("videoFxIntensity", 0.7).toFloat(),
+            videoFxStartMs = j.optLong("videoFxStartMs", 0L).coerceAtLeast(0L),
+            videoFxEndMs = j.optLong("videoFxEndMs", 0L).coerceAtLeast(0L),
             beatMarkersMs = beats,
             pips = pips,
             doodles = doodles,

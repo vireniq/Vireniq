@@ -222,19 +222,24 @@ fun IosTopPinnedBar(
             }
         }
 
-        // Clean settings gear on far right
-        Surface(
-            shape = CircleShape,
-            color = IosGlassFill,
-            border = BorderStroke(0.8.dp, IosGlassBorder),
+        // Clean settings gear on far right (48dp touch target around 36dp visual)
+        Box(
             modifier = Modifier
-                .size(36.dp)
+                .minimumInteractiveComponentSize()
                 .clip(CircleShape)
                 .clickable(onClick = onOpenSettings)
-                .testTag("cam_settings_btn")
+                .testTag("cam_settings_btn"),
+            contentAlignment = Alignment.Center
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Tune, "Camera settings", tint = Color.White, modifier = Modifier.size(18.dp))
+            Surface(
+                shape = CircleShape,
+                color = IosGlassFill,
+                border = BorderStroke(0.8.dp, IosGlassBorder),
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Tune, "Camera settings", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
             }
         }
     }
@@ -346,6 +351,12 @@ fun IosGlassControlsGrid(
                             }
                         }
                     }
+                    Text(
+                        text = "Note: Saves high-quality JPEG with selected profile. True DNG RAW & 48MP output depend on device sensor support.",
+                        color = Color.White.copy(alpha = 0.56f),
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 15.sp
+                    )
                 }
 
                 "STYLES" -> Column(
@@ -439,6 +450,12 @@ fun IosGlassControlsGrid(
                                 onOpenCustomizeTopBar()
                             }
                             .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                    Text(
+                        text = "Live / Format / Depth apply software capture profiles on JPEG.",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 9.sp,
+                        textAlign = TextAlign.Center
                     )
                 }
             }

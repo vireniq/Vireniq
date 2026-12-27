@@ -205,6 +205,9 @@ object CanvasRenderEngine {
                     }
                     canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), gp)
                 }
+                CanvasStyle.NONE -> {
+                    canvas.drawColor(Color.BLACK)
+                }
                 CanvasStyle.SOLID -> {
                     val bg = try { Color.parseColor(project.canvasColorHex) } catch (_: Exception) { Color.BLACK }
                     canvas.drawColor(bg)
@@ -389,11 +392,16 @@ object CanvasRenderEngine {
         canvasColorHex: String = "#0C0C10",
         canvasGradientIndex: Int = 0,
         canvasBlurAmount: Float = 0.65f,
-        canvasBlurSource: Bitmap? = null
+        canvasBlurSource: Bitmap? = null,
+        bgReplaceUriString: String? = null,
+        canvasCornerDp: Float = 0f,
+        maskShape: MaskShape = MaskShape.NONE,
+        vignette: Float = 0f
     ): Bitmap? {
         val hasCanvasBorder = canvasCutoutRect != null && (
             canvasCutoutRect.left > 2f || canvasCutoutRect.top > 2f ||
-                canvasCutoutRect.right < width - 2f || canvasCutoutRect.bottom < height - 2f
+                canvasCutoutRect.right < width - 2f || canvasCutoutRect.bottom < height - 2f ||
+                canvasCornerDp > 0.5f || maskShape != MaskShape.NONE
             )
         if (
             !hasCanvasBorder &&
@@ -404,6 +412,7 @@ object CanvasRenderEngine {
             videoFx == VideoFxPreset.NONE &&
             topFadeMask <= 0.01f &&
             bottomFadeMask <= 0.01f &&
+            vignette <= 0.02f &&
             !includeWatermark
         ) return null
         val bmp = Bitmap.createBitmap(width.coerceAtLeast(64), height.coerceAtLeast(64), Bitmap.Config.ARGB_8888)
@@ -411,7 +420,17 @@ object CanvasRenderEngine {
         if (hasCanvasBorder && canvasCutoutRect != null) {
             val outW = bmp.width
             val outH = bmp.height
-            when (canvasStyle) {
+            val bgPhoto = if (context != null && !bgReplaceUriString.isNullOrBlank()) {
+                try {
+                    context.contentResolver.openInputStream(Uri.parse(bgReplaceUriString))?.use {
+                        BitmapFactory.decodeStream(it)
+                    }
+                } catch (_: Exception) { null }
+            } else null
+            if (bgPhoto != null) {
+                drawCenterCrop(canvas, bgPhoto, RectF(0f, 0f, outW.toFloat(), outH.toFloat()))
+                bgPhoto.recycle()
+            } else when (canvasStyle) {
                 CanvasStyle.BLUR -> {
                     val src = canvasBlurSource
                     if (src != null) {
@@ -444,6 +463,9 @@ object CanvasRenderEngine {
                     }
                     canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), gp)
                 }
+                CanvasStyle.NONE -> {
+                    canvas.drawColor(Color.TRANSPARENT)
+                }
                 CanvasStyle.SOLID -> {
                     val bg = try { Color.parseColor(canvasColorHex) } catch (_: Exception) { Color.BLACK }
                     canvas.drawColor(bg)
@@ -452,7 +474,45 @@ object CanvasRenderEngine {
             val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
             }
-            canvas.drawRect(canvasCutoutRect, clearPaint)
+            val cutoutPath = Path()
+            when (maskShape) {
+                MaskShape.CIRCLE -> {
+                    val rad = min(canvasCutoutRect.width(), canvasCutoutRect.height()) * 0.48f
+                    cutoutPath.addCircle(canvasCutoutRect.centerX(), canvasCutoutRect.centerY(), rad, Path.Direction.CW)
+                }
+                MaskShape.RECT -> {
+                    val cr = min(canvasCutoutRect.width(), canvasCutoutRect.height()) * 0.12f
+                    cutoutPath.addRoundRect(canvasCutoutRect, cr, cr, Path.Direction.CW)
+                }
+                MaskShape.LINEAR -> {
+                    val cr = min(canvasCutoutRect.width(), canvasCutoutRect.height()) * 0.18f
+                    cutoutPath.addRoundRect(canvasCutoutRect, floatArrayOf(8f, 8f, cr, cr, 8f, 8f, cr, cr), Path.Direction.CW)
+                }
+                MaskShape.NONE -> {
+                    val cornerPx = (canvasCornerDp.coerceAtLeast(0f) / 180f) * min(outW, outH)
+                    if (cornerPx > 1f) {
+                        cutoutPath.addRoundRect(canvasCutoutRect, cornerPx, cornerPx, Path.Direction.CW)
+                    } else {
+                        cutoutPath.addRect(canvasCutoutRect, Path.Direction.CW)
+                    }
+                }
+            }
+            canvas.drawPath(cutoutPath, clearPaint)
+        }
+        if (vignette > 0.02f) {
+            val radius = max(bmp.width, bmp.height) * 0.72f
+            val alpha = (vignette.coerceIn(0f, 1f) * 190).toInt()
+            val vPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = android.graphics.RadialGradient(
+                    bmp.width / 2f,
+                    bmp.height / 2f,
+                    radius,
+                    intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(alpha, 0, 0, 0)),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat(), vPaint)
         }
         if (videoFx != VideoFxPreset.NONE) {
             drawVideoFxStatic(canvas, bmp.width, bmp.height, videoFx, videoFxIntensity)
@@ -798,9 +858,15 @@ object CanvasRenderEngine {
             canvas.restore()
         }
 
-        // Styled Texts
+        // Styled Texts (honoring imported custom .ttf/.otf fonts when available)
         texts.forEach { ov ->
-            val tf = when (ov.fontStyle) {
+            val customTf = ov.customFontPath?.let { path ->
+                runCatching {
+                    val f = java.io.File(path)
+                    if (f.exists()) Typeface.createFromFile(f) else null
+                }.getOrNull()
+            }
+            val tf = customTf ?: when (ov.fontStyle) {
                 TextFontStyle.BOLD -> Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 TextFontStyle.SERIF -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
                 TextFontStyle.MONO -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)

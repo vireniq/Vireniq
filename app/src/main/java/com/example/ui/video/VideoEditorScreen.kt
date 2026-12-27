@@ -116,6 +116,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import androidx.compose.material.icons.rounded.Image
 import com.example.data.VideoFitMode
 import com.example.R
 import com.example.data.AspectRatioPreset
@@ -270,6 +272,7 @@ fun VideoEditorScreen(
     onBottomFadeMask: (Float) -> Unit = {},
     onFadeMaskColor: (String) -> Unit = {},
     onCanvasPadding: (Float) -> Unit,
+    onRemoveCanvas: () -> Unit = {},
     onVideoFitMode: (VideoFitMode) -> Unit = {},
     onVideoZoom: (Float) -> Unit = {},
     onVideoPan: (Float, Float) -> Unit = { _, _ -> },
@@ -302,6 +305,7 @@ fun VideoEditorScreen(
     onClearDoodles: () -> Unit = {},
     onSpeedCurve: (SpeedCurvePreset) -> Unit = {},
     onVideoFx: (VideoFxPreset) -> Unit = {},
+    onVideoFxTiming: (Long, Long) -> Unit = { _, _ -> },
     onVideoFxIntensity: (Float) -> Unit = {},
     onUpdateClipAnimation: (String, ClipAnimationPreset?, ClipAnimationPreset?, ClipAnimationPreset?, ClipAnimationPreset?, Long?) -> Unit = { _, _, _, _, _, _ -> },
     onAutoBeats: () -> Unit = {},
@@ -340,7 +344,30 @@ fun VideoEditorScreen(
     var showInShotExportDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var effectStartMs by remember(project.id, project.videoFx) {
+        mutableStateOf<Long?>(if (project.videoFx != VideoFxPreset.NONE) project.videoFxStartMs else null)
+    }
+    var effectEndMs by remember(project.id, project.videoFx) {
+        mutableStateOf<Long?>(if (project.videoFx != VideoFxPreset.NONE && project.videoFxEndMs > project.videoFxStartMs) project.videoFxEndMs else null)
+    }
     val uiScope = rememberCoroutineScope()
+    LaunchedEffect(isPlaying, playheadMs, project.videoFx) {
+        if (isPlaying && project.videoFx != VideoFxPreset.NONE && effectStartMs != null) {
+            val s = effectStartMs ?: 0L
+            if (playheadMs > s && playheadMs > (effectEndMs ?: s)) {
+                effectEndMs = playheadMs
+            }
+        }
+    }
+    LaunchedEffect(isPlaying, project.videoFx) {
+        if (!isPlaying && project.videoFx != VideoFxPreset.NONE && effectStartMs != null && effectEndMs != null) {
+            val s = effectStartMs ?: 0L
+            val e = effectEndMs ?: s
+            if (e > s && (s != project.videoFxStartMs || e != project.videoFxEndMs)) {
+                onVideoFxTiming(s, e)
+            }
+        }
+    }
     BackHandler {
         when {
             isFullscreen -> isFullscreen = false
@@ -370,6 +397,15 @@ fun VideoEditorScreen(
         ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) onAddClip(uri, 0) }
 
+    val bgPhotoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onBgReplace(uri)
+            Toast.makeText(context, "Background photo applied!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val replaceClipPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -386,11 +422,31 @@ fun VideoEditorScreen(
     ) { uri -> if (uri != null) onImportAudioFile(uri) }
 
     val selectedClip = project.clips.firstOrNull { it.id == selectedClipId } ?: project.clips.firstOrNull()
-    val composeFilter = remember(project.filterId, project.filterStrength, project.adjustments) {
-        ColorGradingEngine.buildComposeColorFilter(project.filterId, project.filterStrength, project.adjustments)
+    val mergedAdjustments = remember(project.adjustments, project.retouch, project.hsl) {
+        project.adjustments.copy(
+            brightness = (project.adjustments.brightness + project.retouch.brighten * 0.25f).coerceIn(-1f, 1f),
+            warmth = (project.adjustments.warmth + project.retouch.warmSkin * 0.22f + (project.hsl.reds + project.hsl.yellows) * 0.12f - project.hsl.blues * 0.12f).coerceIn(-1f, 1f),
+            contrast = (project.adjustments.contrast + project.retouch.clarity * 0.2f - project.retouch.smooth * 0.08f).coerceIn(0.4f, 2.2f),
+            saturation = (project.adjustments.saturation + (project.hsl.reds + project.hsl.greens + project.hsl.blues + project.hsl.magentas) * 0.12f).coerceIn(0f, 2.5f)
+        )
+    }
+    val combinedAdj = remember(project.filterId, project.filterStrength, mergedAdjustments) {
+        ColorGradingEngine.combine(project.filterId, project.filterStrength, mergedAdjustments)
+    }
+    val composeFilter = remember(project.filterId, project.filterStrength, mergedAdjustments) {
+        ColorGradingEngine.buildComposeColorFilter(project.filterId, project.filterStrength, mergedAdjustments)
+    }
+    val androidColorMatrix = remember(combinedAdj) {
+        ColorGradingEngine.buildAndroidColorMatrix(combinedAdj)
     }
 
-    val activeVideoUri = selectedClip?.uriString?.let { Uri.parse(it) }
+    val mainClipsWithUri = remember(project.clips) {
+        project.clips.filter { it.layerTrack == 0 && !it.uriString.isNullOrBlank() }
+    }
+    val playlistKey = remember(mainClipsWithUri) {
+        mainClipsWithUri.joinToString("|") { "${it.id}:${it.uriString}:${it.startMs}:${it.endMs}" }
+    }
+    val activeVideoUri = mainClipsWithUri.firstOrNull()?.uriString?.let { Uri.parse(it) }
     val activeVideoBgFrame by produceState<Bitmap?>(initialValue = null, key1 = activeVideoUri, key2 = project.canvasStyle) {
         val uri = activeVideoUri
         if (uri == null || project.canvasStyle != CanvasStyle.BLUR) {
@@ -413,12 +469,44 @@ fun VideoEditorScreen(
             }
         }
     }
-    val exoPlayer = remember(activeVideoUri) {
-        activeVideoUri?.let { uri ->
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(uri))
+    val exoPlayer = remember(playlistKey) {
+        if (mainClipsWithUri.isEmpty()) null
+        else {
+            val items = mainClipsWithUri.mapNotNull { clip ->
+                val uriStr = clip.uriString ?: return@mapNotNull null
+                MediaItem.Builder()
+                    .setUri(Uri.parse(uriStr))
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(clip.startMs.coerceAtLeast(0L))
+                            .setEndPositionMs(clip.endMs.coerceAtLeast(clip.startMs + 500L))
+                            .build()
+                    )
+                    .build()
+            }
+            if (items.isEmpty()) null
+            else ExoPlayer.Builder(context).build().apply {
+                setMediaItems(items)
+                repeatMode = ExoPlayer.REPEAT_MODE_ALL
                 prepare()
             }
+        }
+    }
+    val seekExoToTimeline: (Long) -> Unit = { targetMs ->
+        if (exoPlayer != null && mainClipsWithUri.isNotEmpty()) {
+            var remaining = targetMs.coerceAtLeast(0L)
+            var foundIdx = 0
+            var localPos = 0L
+            for ((idx, clip) in mainClipsWithUri.withIndex()) {
+                val dur = clip.durationMs.coerceAtLeast(500L)
+                if (remaining < dur || idx == mainClipsWithUri.lastIndex) {
+                    foundIdx = idx
+                    localPos = remaining.coerceIn(0L, dur)
+                    break
+                }
+                remaining -= dur
+            }
+            exoPlayer.seekTo(foundIdx, localPos)
         }
     }
     DisposableEffect(exoPlayer) {
@@ -427,19 +515,40 @@ fun VideoEditorScreen(
     LaunchedEffect(isPlaying, exoPlayer) {
         exoPlayer?.playWhenReady = isPlaying
     }
+    val latestPlayheadMs by rememberUpdatedState(playheadMs)
+    // Keep playhead needle tightly synced to real ExoPlayer clock when playing a real video
+    LaunchedEffect(isPlaying, exoPlayer, mainClipsWithUri) {
+        if (!isPlaying || exoPlayer == null || mainClipsWithUri.isEmpty()) return@LaunchedEffect
+        while (isPlaying) {
+            val idx = exoPlayer.currentMediaItemIndex.coerceIn(0, mainClipsWithUri.lastIndex)
+            val prefixMs = mainClipsWithUri.take(idx).sumOf { it.durationMs }
+            val posMs = (prefixMs + exoPlayer.currentPosition.coerceAtLeast(0L))
+                .coerceIn(0L, project.totalDurationMs.coerceAtLeast(1000L))
+            if (kotlin.math.abs(posMs - latestPlayheadMs) > 35L) {
+                onSeek(posMs)
+            }
+            kotlinx.coroutines.delay(50L)
+        }
+    }
     LaunchedEffect(selectedClip?.volume, selectedClip?.muted, exoPlayer) {
         val vol = if (selectedClip?.muted == true) 0f else (selectedClip?.volume ?: 1f).coerceIn(0f, 1f)
         exoPlayer?.volume = vol
     }
-    LaunchedEffect(selectedClip?.speed, selectedClip?.smoothSlowMo, project.speedCurve, playheadMs, project.totalDurationMs, exoPlayer) {
+    val speedCurveBucket = if (project.speedCurve != SpeedCurvePreset.NORMAL) playheadMs / 250L else 0L
+    var lastAppliedSpeed by remember(exoPlayer) { mutableFloatStateOf(-1f) }
+    LaunchedEffect(selectedClip?.speed, selectedClip?.smoothSlowMo, project.speedCurve, speedCurveBucket, project.totalDurationMs, exoPlayer) {
+        val player = exoPlayer ?: return@LaunchedEffect
         val baseSpd = selectedClip?.speed ?: 1f
-        val progress = (playheadMs.toFloat() / project.totalDurationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+        val progress = (latestPlayheadMs.toFloat() / project.totalDurationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
         val curveMul = if (project.speedCurve != SpeedCurvePreset.NORMAL) {
             evaluateSpeedCurve(project.speedCurve, progress)
         } else 1f
         val spd = (baseSpd * curveMul).coerceIn(0.2f, 4f)
-        // Keep pitch natural at 1.0f especially during Smooth Slow-Mo flow
-        exoPlayer?.setPlaybackParameters(PlaybackParameters(spd, 1.0f))
+        if (kotlin.math.abs(spd - lastAppliedSpeed) > 0.02f) {
+            // Keep pitch natural at 1.0f especially during Smooth Slow-Mo flow
+            player.setPlaybackParameters(PlaybackParameters(spd, 1.0f))
+            lastAppliedSpeed = spd
+        }
     }
     val smoothFlowActive = selectedClip?.smoothSlowMo == true && (selectedClip.speed < 0.9f)
     val smoothPulse = if (smoothFlowActive && isPlaying) {
@@ -573,36 +682,48 @@ fun VideoEditorScreen(
                     .background(canvasBgColor),
                 contentAlignment = Alignment.Center
             ) {
-                // Canvas Background (InShot-style adjustable blur, 6 gradients, or solid colors)
+                // Canvas Background (Custom Photo BG, InShot-style adjustable blur, 6 gradients, solid colors, or None)
                 val liveBlurDp = (project.canvasBlurAmount.coerceIn(0f, 1f) * 42f).dp
-                when (project.canvasStyle) {
-                    CanvasStyle.BLUR -> {
-                        val realBg = activeVideoBgFrame
-                        if (realBg != null) {
-                            Image(
-                                bitmap = realBg.asImageBitmap(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize().blur(liveBlurDp)
-                            )
-                        } else {
-                            Image(
-                                painter = painterResource(R.drawable.img_sample_cinema),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize().blur(liveBlurDp)
+                if (!project.bgReplaceUriString.isNullOrBlank()) {
+                    AsyncImage(
+                        model = Uri.parse(project.bgReplaceUriString),
+                        contentDescription = "Custom background photo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    when (project.canvasStyle) {
+                        CanvasStyle.NONE -> {
+                            Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+                        }
+                        CanvasStyle.BLUR -> {
+                            val realBg = activeVideoBgFrame
+                            if (realBg != null) {
+                                Image(
+                                    bitmap = realBg.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize().blur(liveBlurDp)
+                                )
+                            } else {
+                                Image(
+                                    painter = painterResource(R.drawable.img_sample_cinema),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize().blur(liveBlurDp)
+                                )
+                            }
+                        }
+                        CanvasStyle.GRADIENT -> {
+                            val gradHexes = canvasGradientPalettes.getOrElse(project.canvasGradientIndex) { canvasGradientPalettes.first() }.second
+                            Box(
+                                modifier = Modifier.fillMaxSize().background(
+                                    Brush.linearGradient(gradHexes.map { Color(android.graphics.Color.parseColor(it)) })
+                                )
                             )
                         }
+                        CanvasStyle.SOLID -> Unit
                     }
-                    CanvasStyle.GRADIENT -> {
-                        val gradHexes = canvasGradientPalettes.getOrElse(project.canvasGradientIndex) { canvasGradientPalettes.first() }.second
-                        Box(
-                            modifier = Modifier.fillMaxSize().background(
-                                Brush.linearGradient(gradHexes.map { Color(android.graphics.Color.parseColor(it)) })
-                            )
-                        )
-                    }
-                    CanvasStyle.SOLID -> Unit
                 }
 
                 // Active Video / Sample Layer
@@ -794,9 +915,49 @@ fun VideoEditorScreen(
                             update = { view ->
                                 if (view.player !== exoPlayer) view.player = exoPlayer
                                 view.resizeMode = targetResizeMode
+                                // Live hardware ColorMatrix grading on TextureView-backed PlayerView (API 31+)
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                    val isNeutral = project.filterId == "normal" &&
+                                        kotlin.math.abs(combinedAdj.brightness) < 0.01f &&
+                                        kotlin.math.abs(combinedAdj.contrast - 1f) < 0.01f &&
+                                        kotlin.math.abs(combinedAdj.saturation - 1f) < 0.01f &&
+                                        kotlin.math.abs(combinedAdj.warmth) < 0.01f &&
+                                        kotlin.math.abs(combinedAdj.tint) < 0.01f &&
+                                        kotlin.math.abs(combinedAdj.exposure) < 0.01f &&
+                                        kotlin.math.abs(combinedAdj.fade) < 0.01f &&
+                                        kotlin.math.abs(combinedAdj.hue) < 0.01f &&
+                                        kotlin.math.abs(combinedAdj.shadow) < 0.01f &&
+                                        kotlin.math.abs(combinedAdj.highlight) < 0.01f
+                                    view.setRenderEffect(
+                                        if (isNeutral) null
+                                        else android.graphics.RenderEffect.createColorFilterEffect(
+                                            android.graphics.ColorMatrixColorFilter(androidColorMatrix)
+                                        )
+                                    )
+                                }
                             },
                             modifier = mediaModifier
                         )
+                        // Lightweight fallback color/brightness feedback on Android 7–11 (API 24–30)
+                        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) {
+                            val bAlpha = kotlin.math.abs(combinedAdj.brightness).coerceIn(0f, 0.45f)
+                            if (bAlpha > 0.02f) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize().background(
+                                        if (combinedAdj.brightness > 0f) Color.White.copy(alpha = bAlpha)
+                                        else Color.Black.copy(alpha = bAlpha)
+                                    )
+                                )
+                            }
+                            if (kotlin.math.abs(combinedAdj.warmth) > 0.04f) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize().background(
+                                        (if (combinedAdj.warmth > 0f) Color(0xFFFF8A00) else Color(0xFF0099FF))
+                                            .copy(alpha = kotlin.math.abs(combinedAdj.warmth).coerceIn(0f, 0.22f))
+                                    )
+                                )
+                            }
+                        }
                     } else {
                         Image(
                             painter = painterResource(R.drawable.img_sample_cinema),
@@ -804,6 +965,21 @@ fun VideoEditorScreen(
                             colorFilter = composeFilter,
                             contentScale = targetContentScale,
                             modifier = mediaModifier
+                        )
+                    }
+
+                    // Live Vignette Overlay (works on all Android API levels for both video & sample)
+                    if (combinedAdj.vignette > 0.02f) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = (combinedAdj.vignette * 0.72f).coerceIn(0f, 0.72f))
+                                    )
+                                )
+                            )
                         )
                     }
 
@@ -822,11 +998,18 @@ fun VideoEditorScreen(
                         else -> Unit
                     }
 
-                    // Live Video FX Overlay
-                    VideoFxOverlay(
-                        fx = project.videoFx,
-                        intensity = project.videoFxIntensity
+                    // Live Video FX Overlay — gated to its timeline [startMs..endMs] range like InShot
+                    val fxStartWin = (effectStartMs ?: project.videoFxStartMs).coerceAtLeast(0L)
+                    val fxEndWin = effectEndMs ?: project.videoFxEndMs
+                    val fxVisibleNow = project.videoFx != VideoFxPreset.NONE && (
+                        fxEndWin <= fxStartWin || playheadMs in fxStartWin..fxEndWin || activeTool == VideoTool.FX
                     )
+                    if (fxVisibleNow) {
+                        VideoFxOverlay(
+                            fx = project.videoFx,
+                            intensity = project.videoFxIntensity
+                        )
+                    }
 
                     // Soft Top / Bottom Linear Fade Mask Overlay (WYSIWYG with exported video)
                     val fadeColor = remember(project.fadeMaskColorHex) {
@@ -930,6 +1113,9 @@ fun VideoEditorScreen(
                             .padding(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (!project.bgReplaceUriString.isNullOrBlank()) {
+                            MiniBadge("BG PHOTO", Color(0xFFFFFFFF))
+                        }
                         if (project.pips.isNotEmpty()) {
                             MiniBadge("${project.pips.size} PiP", Color(0xFF00F5FF))
                         }
@@ -1216,6 +1402,7 @@ fun VideoEditorScreen(
                 .fillMaxWidth()
                 .height(
                     when (activeTool) {
+                        VideoTool.CANVAS,
                         VideoTool.PIP,
                         VideoTool.FX,
                         VideoTool.ANIMATION,
@@ -1226,9 +1413,9 @@ fun VideoEditorScreen(
                         VideoTool.RETOUCH,
                         VideoTool.CROP,
                         VideoTool.DOODLE,
-                        VideoTool.SPEED -> 200.dp
+                        VideoTool.SPEED -> 212.dp
                         VideoTool.EDIT -> 100.dp
-                        else -> 132.dp
+                        else -> 136.dp
                     }
                 )
         ) {
@@ -1246,8 +1433,34 @@ fun VideoEditorScreen(
                 VideoTool.FX -> InShotEffectPickerPanel(
                     activeFx = project.videoFx,
                     intensity = project.videoFxIntensity,
-                    onSelectFx = onVideoFx,
-                    onIntensityChange = onVideoFxIntensity
+                    isPlaying = isPlaying,
+                    onSelectFx = { fx ->
+                        if (fx == VideoFxPreset.NONE) {
+                            effectStartMs = null
+                            effectEndMs = null
+                            onVideoFx(fx)
+                            if (isPlaying) onTogglePlay()
+                        } else {
+                            val start = playheadMs.coerceIn(0L, project.totalDurationMs.coerceAtLeast(1000L))
+                            val end = (start + 2200L).coerceAtMost(project.totalDurationMs.coerceAtLeast(2500L))
+                            effectStartMs = start
+                            effectEndMs = end
+                            onVideoFx(fx)
+                            onVideoFxTiming(start, end)
+                            // InShot-style auto-play right from where effect was applied!
+                            if (!isPlaying) {
+                                seekExoToTimeline(start)
+                                onTogglePlay()
+                            }
+                        }
+                    },
+                    onIntensityChange = onVideoFxIntensity,
+                    onReplayFx = {
+                        val s = (effectStartMs ?: project.videoFxStartMs).coerceIn(0L, project.totalDurationMs.coerceAtLeast(1000L))
+                        onSeek(s)
+                        seekExoToTimeline(s)
+                        if (!isPlaying) onTogglePlay()
+                    }
                 )
 
                 VideoTool.ANIMATION -> InShotAnimationPanel(
@@ -1308,7 +1521,7 @@ fun VideoEditorScreen(
                         if (project.beatMarkersMs.isEmpty()) "Detects rhythm peaks from your audio track and places gold beat markers on the timeline."
                         else "${project.beatMarkersMs.size} gold beat markers synced to the timeline ruler.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = Color.White.copy(alpha = 0.68f)
                     )
                 }
 
@@ -1361,7 +1574,7 @@ fun VideoEditorScreen(
                         text = if (selectedClip != null) "Selected: ${selectedClip.label} • Drag clip edges to trim • Tap transition pill"
                         else "Add a video clip or overlay layer using Android Photo Picker",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = Color.White.copy(alpha = 0.68f)
                     )
                 }
 
@@ -1386,23 +1599,58 @@ fun VideoEditorScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         ActionChipBtn(Icons.Rounded.Rotate90DegreesCw, "Rotate 90°", onRotate90)
-                        FilterChip(selected = project.flipH, onClick = onFlipH, label = { Text("Flip H") })
-                        FilterChip(selected = project.flipV, onClick = onFlipV, label = { Text("Flip V") })
+                        listOf("Flip H" to (project.flipH to onFlipH), "Flip V" to (project.flipV to onFlipV)).forEach { (label, pair) ->
+                            val active = pair.first
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) Color.White else InShotCardBg,
+                                border = BorderStroke(1.dp, if (active) Color.White else Color.White.copy(alpha = 0.14f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClick = pair.second)
+                            ) {
+                                Text(
+                                    label,
+                                    color = if (active) Color(0xFF0E0F13) else Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                                )
+                            }
+                        }
                         ActionChipBtn(Icons.Rounded.AcUnit, "Freeze Frame") {
                             selectedClip?.let { onFreezeFrame(it.id) }
                         }
                     }
-                    Text("Clip Mask Shape", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("CLIP MASK SHAPE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.56f))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(MaskShape.entries) { m ->
-                            FilterChip(selected = project.maskShape == m, onClick = { onMaskShape(m) }, label = { Text(m.label) })
+                            val active = project.maskShape == m
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) Color.White else InShotCardBg,
+                                border = BorderStroke(1.dp, if (active) Color.White else Color.White.copy(alpha = 0.14f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onMaskShape(m) }
+                            ) {
+                                Text(
+                                    m.label,
+                                    color = if (active) Color(0xFF0E0F13) else Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
                         }
                     }
-                    Text("Top & Bottom Soft Fade Mask", style = MaterialTheme.typography.titleSmall)
+                    Text("Top & Bottom Soft Fade Mask", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     StudioSliderRow("Top Fade", project.topFadeMask, 0f..1f, "${(project.topFadeMask * 100).toInt()}%", onTopFadeMask)
                     StudioSliderRow("Bottom Fade", project.bottomFadeMask, 0f..1f, "${(project.bottomFadeMask * 100).toInt()}%", onBottomFadeMask)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Fade Color", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Fade Color", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.68f))
                         listOf("#000000", "#FFFFFF", "#0E1A2B", "#2E1437", "#3B1F16").forEach { hex ->
                             val selected = project.fadeMaskColorHex.equals(hex, ignoreCase = true)
                             Box(
@@ -1411,7 +1659,7 @@ fun VideoEditorScreen(
                                     .size(if (selected) 28.dp else 24.dp)
                                     .clip(CircleShape)
                                     .background(Color(android.graphics.Color.parseColor(hex)))
-                                    .border(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.4f), CircleShape)
+                                    .border(if (selected) 2.dp else 1.dp, if (selected) Color.White else Color.White.copy(alpha = 0.35f), CircleShape)
                                     .clickable { onFadeMaskColor(hex) }
                             )
                         }
@@ -1424,16 +1672,29 @@ fun VideoEditorScreen(
                 ) {
                     val ck = project.chromaKey
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Chroma Key (Green / Blue Screen)", style = MaterialTheme.typography.titleSmall)
+                        Text("Chroma Key (Green / Blue Screen)", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Switch(checked = ck.chromaEnabled, onCheckedChange = { onChromaChange(ck.copy(chromaEnabled = it)) })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("#00D65C" to "Green", "#0066FF" to "Blue", "#FF2EC4" to "Magenta").forEach { (hex, name) ->
-                            FilterChip(
-                                selected = ck.keyColorHex == hex,
-                                onClick = { onChromaChange(ck.copy(keyColorHex = hex, chromaEnabled = true)) },
-                                label = { Text(name) }
-                            )
+                            val active = ck.keyColorHex == hex
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) Color.White else InShotCardBg,
+                                border = BorderStroke(1.dp, if (active) Color.White else Color.White.copy(alpha = 0.14f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onChromaChange(ck.copy(keyColorHex = hex, chromaEnabled = true)) }
+                            ) {
+                                Text(
+                                    name,
+                                    color = if (active) Color(0xFF0E0F13) else Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
                         }
                     }
                     StudioSliderRow("Similarity", ck.similarity, 0.05f..0.85f, "${(ck.similarity * 100).toInt()}%", { onChromaChange(ck.copy(similarity = it)) })
@@ -1441,126 +1702,323 @@ fun VideoEditorScreen(
                     StudioSliderRow("Spill Fix", ck.spill, 0f..1f, "${(ck.spill * 100).toInt()}%", { onChromaChange(ck.copy(spill = it)) })
                 }
 
-                VideoTool.CANVAS -> Column(
-                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                VideoTool.CANVAS -> {
+                    var canvasSubTab by remember { mutableStateOf("BG") }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(InShotPanelBg)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Ratio & Fit / Stretch", style = MaterialTheme.typography.titleSmall)
-                        TextButton(onClick = onResetVideoTransform, modifier = Modifier.testTag("canvas_reset_transform_btn")) {
-                            Text("Reset")
-                        }
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(AspectRatioPreset.entries) { r ->
-                            FilterChip(selected = project.aspectRatio == r, onClick = { onAspectRatio(r) }, label = { Text(r.label) })
-                        }
-                    }
-                    // Fit / Fill-Crop / Stretch Mode (e.g. 3:4 → 16:9 full stretch!)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        VideoFitMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = project.videoFitMode == mode,
-                                onClick = { onVideoFitMode(mode) },
-                                label = { Text(mode.label) },
-                                modifier = Modifier.testTag("video_fit_mode_${mode.name.lowercase()}")
-                            )
-                        }
-                    }
-                    Text(
-                        "Pinch with 2 fingers on preview to zoom, rotate & drag freely",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    StudioSliderRow(
-                        label = "Zoom In / Out",
-                        value = project.videoZoom,
-                        valueRange = 0.35f..4.0f,
-                        valueLabel = "${"%.2f".format(project.videoZoom)}×",
-                        onValueChange = onVideoZoom
-                    )
-                    val displayDeg = (((project.rotationDeg + 180f) % 360f + 360f) % 360f - 180f)
-                    StudioSliderRow(
-                        label = "Rotate",
-                        value = displayDeg,
-                        valueRange = -180f..180f,
-                        valueLabel = "${displayDeg.roundToInt()}°",
-                        onValueChange = onVideoRotation
-                    )
-                    StudioSliderRow(
-                        label = "Pan X",
-                        value = project.videoPanX,
-                        valueRange = -1.5f..1.5f,
-                        valueLabel = "${(project.videoPanX * 100).toInt()}%",
-                        onValueChange = { onVideoPan(it, project.videoPanY) }
-                    )
-                    StudioSliderRow(
-                        label = "Pan Y",
-                        value = project.videoPanY,
-                        valueRange = -1.5f..1.5f,
-                        valueLabel = "${(project.videoPanY * 100).toInt()}%",
-                        onValueChange = { onVideoPan(project.videoPanX, it) }
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CanvasStyle.entries.forEach { st ->
-                            FilterChip(selected = project.canvasStyle == st, onClick = { onCanvasStyle(st) }, label = { Text(st.label) })
-                        }
-                    }
-                    if (project.canvasStyle == CanvasStyle.BLUR) {
-                        StudioSliderRow(
-                            label = "Canvas Blur",
-                            value = project.canvasBlurAmount,
-                            valueRange = 0f..1f,
-                            valueLabel = "${(project.canvasBlurAmount * 100).toInt()}%",
-                            onValueChange = onCanvasBlur
-                        )
-                    } else if (project.canvasStyle == CanvasStyle.GRADIENT) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(canvasGradientPalettes.size) { idx ->
-                                val (name, hexes) = canvasGradientPalettes[idx]
-                                val sel = project.canvasGradientIndex == idx
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(if (sel) 2.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.25f)),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onCanvasGradient(idx) }
-                                ) {
-                                    Box(
+                        // Top sub-tabs + prominent Remove Canvas action
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("BG" to "Background", "Ratio" to "Ratio", "Transform" to "Zoom", "Fade" to "Fade").forEach { (id, lbl) ->
+                                    val sel = canvasSubTab == id
+                                    Surface(
+                                        shape = RoundedCornerShape(99.dp),
+                                        color = if (sel) InShotYellow else InShotCardBg,
                                         modifier = Modifier
-                                            .size(width = 64.dp, height = 34.dp)
-                                            .background(Brush.linearGradient(hexes.map { Color(android.graphics.Color.parseColor(it)) })),
-                                        contentAlignment = Alignment.Center
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .clickable { canvasSubTab = id }
                                     ) {
-                                        Text(name, style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                        Text(
+                                            text = lbl,
+                                            color = if (sel) Color(0xFF0E0F13) else Color.White.copy(alpha = 0.82f),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = InShotCoral.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, InShotCoral.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .clickable {
+                                        onRemoveCanvas()
+                                        Toast.makeText(context, "Canvas removed — full frame restored", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .testTag("canvas_remove_btn")
+                            ) {
+                                Text(
+                                    text = "Remove",
+                                    color = Color(0xFFFF8FA3),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+
+                        // Sub-tab content
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when (canvasSubTab) {
+                                "BG" -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CanvasStyle.entries.forEach { st ->
+                                            val isSel = project.bgReplaceUriString.isNullOrBlank() && project.canvasStyle == st
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (isSel) InShotYellow else InShotCardBg,
+                                                border = BorderStroke(1.dp, if (isSel) InShotYellow else Color.White.copy(alpha = 0.14f)),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        if (st == CanvasStyle.NONE) {
+                                                            onRemoveCanvas()
+                                                        } else {
+                                                            onBgReplace(null)
+                                                            onCanvasStyle(st)
+                                                            if (project.canvasPaddingDp < 8f) onCanvasPadding(14f)
+                                                        }
+                                                    }
+                                                    .testTag("canvas_style_${st.name.lowercase()}")
+                                            ) {
+                                                Text(
+                                                    text = st.label,
+                                                    color = if (isSel) Color(0xFF0E0F13) else Color.White,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                                )
+                                            }
+                                        }
+                                        // Direct Gallery Photo BG picker (white photo, wallpaper, etc.)
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (!project.bgReplaceUriString.isNullOrBlank()) InShotYellow else InShotCardBg,
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    bgPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                                }
+                                                .testTag("canvas_photo_bg_btn")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Image,
+                                                    contentDescription = "Pick background photo",
+                                                    tint = if (!project.bgReplaceUriString.isNullOrBlank()) Color(0xFF0E0F13) else Color.White,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Text(
+                                                    text = if (project.bgReplaceUriString.isNullOrBlank()) "Photo BG" else "Change Photo",
+                                                    color = if (!project.bgReplaceUriString.isNullOrBlank()) Color(0xFF0E0F13) else Color.White,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                        if (!project.bgReplaceUriString.isNullOrBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = InShotCoral.copy(alpha = 0.18f),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onBgReplace(null) }
+                                            ) {
+                                                Text(
+                                                    "Clear Photo",
+                                                    color = Color(0xFFFF8FA3),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (!project.bgReplaceUriString.isNullOrBlank()) {
+                                        StudioSliderRow(
+                                            label = "Frame Padding",
+                                            value = project.canvasPaddingDp,
+                                            valueRange = 0f..36f,
+                                            valueLabel = "${project.canvasPaddingDp.toInt()} dp",
+                                            onValueChange = onCanvasPadding
+                                        )
+                                    } else when (project.canvasStyle) {
+                                        CanvasStyle.BLUR -> StudioSliderRow(
+                                            label = "Blur Strength",
+                                            value = project.canvasBlurAmount,
+                                            valueRange = 0f..1f,
+                                            valueLabel = "${(project.canvasBlurAmount * 100).toInt()}%",
+                                            onValueChange = onCanvasBlur
+                                        )
+                                        CanvasStyle.GRADIENT -> LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(canvasGradientPalettes.size) { idx ->
+                                                val (name, hexes) = canvasGradientPalettes[idx]
+                                                val sel = project.canvasGradientIndex == idx
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    border = BorderStroke(if (sel) 2.dp else 1.dp, if (sel) InShotYellow else Color.White.copy(alpha = 0.25f)),
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable { onCanvasGradient(idx) }
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(width = 64.dp, height = 34.dp)
+                                                            .background(Brush.linearGradient(hexes.map { Color(android.graphics.Color.parseColor(it)) })),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(name, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        CanvasStyle.SOLID -> LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            items(listOf("#FFFFFF", "#0C0C10", "#262930", "#FF3B5C", "#0E3C47", "#14213D", "#D4AF37", "#4A1D4F")) { hex ->
+                                                val sel = project.canvasColorHex.equals(hex, ignoreCase = true)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .size(if (sel) 30.dp else 26.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(android.graphics.Color.parseColor(hex)))
+                                                        .border(if (sel) 2.5.dp else 1.dp, if (sel) InShotYellow else Color.White.copy(alpha = 0.4f), CircleShape)
+                                                        .clickable { onCanvasColor(hex) }
+                                                )
+                                            }
+                                        }
+                                        CanvasStyle.NONE -> Text(
+                                            "Canvas removed — video displays edge-to-edge without any background frame.",
+                                            color = Color.White.copy(alpha = 0.65f),
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    if (project.canvasStyle != CanvasStyle.NONE && project.bgReplaceUriString.isNullOrBlank()) {
+                                        StudioSliderRow("Frame Padding", project.canvasPaddingDp, 0f..36f, "${project.canvasPaddingDp.toInt()} dp", onCanvasPadding)
+                                    }
+                                }
+
+                                "Ratio" -> {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(AspectRatioPreset.entries) { r ->
+                                            val sel = project.aspectRatio == r
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (sel) InShotYellow else InShotCardBg,
+                                                border = BorderStroke(1.dp, if (sel) InShotYellow else Color.White.copy(alpha = 0.14f)),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onAspectRatio(r) }
+                                            ) {
+                                                Text(
+                                                    r.label,
+                                                    color = if (sel) Color(0xFF0E0F13) else Color.White,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        VideoFitMode.entries.forEach { mode ->
+                                            val sel = project.videoFitMode == mode
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (sel) InShotYellow else InShotCardBg,
+                                                border = BorderStroke(1.dp, if (sel) InShotYellow else Color.White.copy(alpha = 0.14f)),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onVideoFitMode(mode) }
+                                                    .testTag("video_fit_mode_${mode.name.lowercase()}")
+                                            ) {
+                                                Text(
+                                                    mode.label,
+                                                    color = if (sel) Color(0xFF0E0F13) else Color.White,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                "Transform" -> {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "Pinch preview to zoom, rotate & drag",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.65f)
+                                        )
+                                        TextButton(onClick = onResetVideoTransform, modifier = Modifier.testTag("canvas_reset_transform_btn")) {
+                                            Text("Reset", color = InShotYellow)
+                                        }
+                                    }
+                                    StudioSliderRow("Zoom", project.videoZoom, 0.35f..4.0f, "${"%.2f".format(project.videoZoom)}×", onVideoZoom)
+                                    val displayDeg = (((project.rotationDeg + 180f) % 360f + 360f) % 360f - 180f)
+                                    StudioSliderRow("Rotate", displayDeg, -180f..180f, "${displayDeg.roundToInt()}°", onVideoRotation)
+                                    StudioSliderRow("Pan X", project.videoPanX, -1.5f..1.5f, "${(project.videoPanX * 100).toInt()}%", { onVideoPan(it, project.videoPanY) })
+                                    StudioSliderRow("Pan Y", project.videoPanY, -1.5f..1.5f, "${(project.videoPanY * 100).toInt()}%", { onVideoPan(project.videoPanX, it) })
+                                }
+
+                                else -> {
+                                    StudioSliderRow("Top Fade", project.topFadeMask, 0f..1f, "${(project.topFadeMask * 100).toInt()}%", onTopFadeMask)
+                                    StudioSliderRow("Bottom Fade", project.bottomFadeMask, 0f..1f, "${(project.bottomFadeMask * 100).toInt()}%", onBottomFadeMask)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Fade Color", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.72f))
+                                        listOf("#000000", "#FFFFFF", "#0E1A2B", "#2E1437", "#3B1F16").forEach { hex ->
+                                            val sel = project.fadeMaskColorHex.equals(hex, ignoreCase = true)
+                                            Box(
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .size(if (sel) 28.dp else 24.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(android.graphics.Color.parseColor(hex)))
+                                                    .border(if (sel) 2.dp else 1.dp, if (sel) InShotYellow else Color.White.copy(alpha = 0.4f), CircleShape)
+                                                    .clickable { onFadeMaskColor(hex) }
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    } else {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(listOf("#0C0C10", "#FFFFFF", "#262930", "#FF5A3D", "#0E3C47", "#14213D", "#D4AF37", "#4A1D4F")) { hex ->
-                                val sel = project.canvasColorHex.equals(hex, ignoreCase = true)
-                                Box(
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(if (sel) 30.dp else 26.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(android.graphics.Color.parseColor(hex)))
-                                        .border(if (sel) 2.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.4f), CircleShape)
-                                        .clickable { onCanvasColor(hex) }
-                                )
-                            }
-                        }
                     }
-                    StudioSliderRow("Top Fade", project.topFadeMask, 0f..1f, "${(project.topFadeMask * 100).toInt()}%", onTopFadeMask)
-                    StudioSliderRow("Bottom Fade", project.bottomFadeMask, 0f..1f, "${(project.bottomFadeMask * 100).toInt()}%", onBottomFadeMask)
-                    StudioSliderRow("Padding", project.canvasPaddingDp, 0f..36f, "${project.canvasPaddingDp.toInt()} dp", onCanvasPadding)
                 }
 
                 VideoTool.STICKERS -> StickerPickerPanel(
@@ -1618,16 +2076,27 @@ fun VideoEditorScreen(
                         Text(
                             "${project.keyframes.size} keyframe(s)",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = Color.White.copy(alpha = 0.68f)
                         )
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(project.keyframes.sortedBy { it.timeMs }) { kf ->
-                            FilterChip(
-                                selected = true,
-                                onClick = { onRemoveKeyframe(kf.id) },
-                                label = { Text("${formatTimecode(kf.timeMs)} (${"%.1f".format(kf.scale)}×) ×") }
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onRemoveKeyframe(kf.id) }
+                            ) {
+                                Text(
+                                    "${formatTimecode(kf.timeMs)} (${"%.1f".format(kf.scale)}×) ×",
+                                    color = Color(0xFF0E0F13),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1715,16 +2184,33 @@ fun VideoEditorScreen(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Video Stabilization (Smooth Crop Margin)", style = MaterialTheme.typography.titleSmall)
+                    Text("Video Stabilization (Smooth Crop Margin)", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(0 to "Off", 1 to "Light", 2 to "Standard", 3 to "Strong").forEach { (lvl, name) ->
-                            FilterChip(selected = project.stabilizeLevel == lvl, onClick = { onStabilize(lvl) }, label = { Text(name) })
+                            val active = project.stabilizeLevel == lvl
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active) Color.White else InShotCardBg,
+                                border = BorderStroke(1.dp, if (active) Color.White else Color.White.copy(alpha = 0.14f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onStabilize(lvl) }
+                            ) {
+                                Text(
+                                    name,
+                                    color = if (active) Color(0xFF0E0F13) else Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
                         }
                     }
                     Text(
                         "Applies smooth optical crop compensation (${when (project.stabilizeLevel) { 1 -> "5%"; 2 -> "10%"; 3 -> "16%"; else -> "0%" }} margin) during export.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = Color.White.copy(alpha = 0.68f)
                     )
                 }
 
@@ -1751,12 +2237,12 @@ fun VideoEditorScreen(
                     when (aiState) {
                         is AiUiState.Loading -> LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         is AiUiState.StreamingCaption -> Text("Drafting: ${aiState.text}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-                        is AiUiState.Success -> Text(aiState.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                        is AiUiState.Error -> Text(aiState.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        is AiUiState.Success -> Text(aiState.summary, style = MaterialTheme.typography.bodySmall, color = Color.White)
+                        is AiUiState.Error -> Text(aiState.message, style = MaterialTheme.typography.bodySmall, color = Color(0xFFFF6B81))
                         AiUiState.Idle -> Text(
                             project.aiSummary ?: "Vreniq AI analyzes your clip for clarity, dynamic range, denoise & stabilization.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = Color.White.copy(alpha = 0.68f)
                         )
                     }
                 }
@@ -1764,12 +2250,14 @@ fun VideoEditorScreen(
             } // end inspector Surface
             } // end inspector when (transitionTargetId == null)
 
-            // Multi-Track Timeline anchored at bottom with coral '+' & Mute Clip
+            // Multi-Track Timeline anchored at bottom with coral '+' & Mute Clip + live FX bar
             VideoTimelineBar(
                 project = project,
                 selectedClipId = selectedClip?.id,
                 activeTransitionClipId = transitionTargetId,
                 playheadMs = playheadMs,
+                effectStartMs = effectStartMs,
+                effectEndMs = effectEndMs,
                 onSelectClip = { selectedClipId = it },
                 onAddClipClick = {
                     mainClipPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
@@ -1780,9 +2268,14 @@ fun VideoEditorScreen(
                 onTransitionClick = { id ->
                     transitionTargetId = if (transitionTargetId == id) null else id
                 },
+                onFxTrimEnd = { newEnd ->
+                    val s = effectStartMs ?: project.videoFxStartMs
+                    effectEndMs = newEnd
+                    onVideoFxTiming(s, newEnd)
+                },
                 onSeek = { ms ->
                     onSeek(ms)
-                    exoPlayer?.seekTo(ms)
+                    seekExoToTimeline(ms)
                 },
                 modifier = Modifier.navigationBarsPadding()
             )
@@ -1896,19 +2389,19 @@ private fun MiniBadge(text: String, tint: Color) {
 private fun ActionChipBtn(icon: ImageVector, label: String, onClick: () -> Unit) {
     Surface(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(11.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        shape = RoundedCornerShape(11.dp),
+        color = InShotCardBg,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurface)
-            Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+            Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, color = Color.White)
         }
     }
 }

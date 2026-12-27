@@ -613,12 +613,18 @@ fun TextStylePickerPanel(
         }
     }
 
+    val panelInk = Color.White
+    val panelMuted = Color.White.copy(alpha = 0.68f)
+    val chipBg = Color(0xFF20232C)
+    val chipBorder = Color.White.copy(alpha = 0.14f)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(Color(0xFF14161C))
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -627,13 +633,28 @@ fun TextStylePickerPanel(
             OutlinedTextField(
                 value = draftText,
                 onValueChange = { draftText = it },
-                placeholder = { Text("Type title, quote, or caption...") },
+                placeholder = {
+                    Text(
+                        "Type title, quote, or caption...",
+                        color = Color.White.copy(alpha = 0.45f),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                textStyle = TextStyle(color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium),
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = chipBg,
+                    unfocusedContainerColor = chipBg,
+                    focusedBorderColor = Color.White.copy(alpha = 0.72f),
+                    unfocusedBorderColor = chipBorder,
+                    cursorColor = Color.White
+                ),
                 modifier = Modifier
                     .weight(1f)
                     .testTag("styled_text_input")
             )
-            Button(
+            androidx.compose.material3.Button(
                 onClick = {
                     if (draftText.isNotBlank()) {
                         val ov = TextOverlay(
@@ -651,9 +672,14 @@ fun TextStylePickerPanel(
                         draftText = ""
                     }
                 },
+                shape = RoundedCornerShape(12.dp),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = Color(0xFF0E0F13)
+                ),
                 modifier = Modifier.testTag("styled_text_add_btn")
             ) {
-                Text("Add")
+                Text("Add", fontWeight = FontWeight.Bold)
             }
         }
 
@@ -663,7 +689,13 @@ fun TextStylePickerPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Text Styles", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "TEXT STYLES",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp,
+                color = panelMuted
+            )
             if (showAutoCaption) {
                 AiBadgeChip(
                     label = "Auto Captions",
@@ -680,30 +712,32 @@ fun TextStylePickerPanel(
                 val (fam, wt) = fontStyleToCompose(preset.fontStyle)
                 val isSel = activePreset.id == preset.id
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (preset.pillEnabled) parseColorSafe(preset.bgColorHex, Color(0xFF1A1A22)) else Color(0xFF1E1E26),
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (preset.pillEnabled) parseColorSafe(preset.bgColorHex, Color(0xFF1F222B)) else Color(0xFF20232C),
                     border = BorderStroke(
                         width = if (isSel) 2.dp else 1.dp,
-                        color = if (isSel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.2f)
+                        color = if (isSel) Color.White else Color.White.copy(alpha = 0.16f)
                     ),
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { applyPreset(preset) }
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = preset.previewLabel,
                             color = parseColorSafe(preset.colorHex, Color.White),
-                            style = TextStyle(fontFamily = fam, fontWeight = wt, fontSize = 13.sp)
+                            style = TextStyle(fontFamily = fam, fontWeight = wt, fontSize = 15.sp)
                         )
                         Text(
                             text = preset.name,
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.72f),
-                            fontSize = 9.sp
+                            fontSize = 10.sp,
+                            fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal
                         )
                     }
                 }
@@ -714,52 +748,112 @@ fun TextStylePickerPanel(
         if (overlays.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(overlays, key = { it.id }) { ov ->
-                    FilterChip(
-                        selected = ov.id == selectedTextId,
-                        onClick = { onSelectText(ov.id) },
-                        label = { Text(ov.text.take(18)) },
-                        trailingIcon = {
+                    val isSel = ov.id == selectedTextId
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSel) Color.White else chipBg,
+                        border = BorderStroke(1.dp, if (isSel) Color.White else chipBorder),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectText(ov.id) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                ov.text.take(18),
+                                color = if (isSel) Color(0xFF0E0F13) else panelInk,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
+                            )
                             Icon(
                                 Icons.Rounded.DeleteOutline,
                                 contentDescription = "Remove text",
+                                tint = if (isSel) Color(0xFF0E0F13).copy(alpha = 0.75f) else Color.White.copy(alpha = 0.68f),
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(18.dp)
+                                    .size(16.dp)
                                     .clickable {
                                         onRemoveText(ov.id)
                                         if (selectedTextId == ov.id) onSelectText(null)
                                     }
                             )
                         }
-                    )
+                    }
                 }
             }
         }
 
         // Detailed controls for selected text
         if (selected != null) {
+            Text(
+                "FONT & STYLE",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp,
+                color = panelMuted
+            )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(TextFontStyle.entries) { fs ->
-                    FilterChip(
-                        selected = selected.customFontPath == null && selected.fontStyle == fs,
-                        onClick = { onUpdateText(selected.id) { it.copy(fontStyle = fs, customFontPath = null) } },
-                        label = { Text(fs.label) }
-                    )
+                    val isSel = selected.customFontPath == null && selected.fontStyle == fs
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSel) Color.White else chipBg,
+                        border = BorderStroke(1.dp, if (isSel) Color.White else chipBorder),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onUpdateText(selected.id) { it.copy(fontStyle = fs, customFontPath = null) } }
+                    ) {
+                        Text(
+                            fs.label,
+                            color = if (isSel) Color(0xFF0E0F13) else panelInk,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
                 }
                 items(importedFonts, key = { it.path }) { imp: ImportedFont ->
-                    FilterChip(
-                        selected = selected.customFontPath == imp.path,
-                        onClick = { onUpdateText(selected.id) { it.copy(customFontPath = imp.path) } },
-                        label = { Text(imp.name) }
-                    )
+                    val isSel = selected.customFontPath == imp.path
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSel) Color.White else chipBg,
+                        border = BorderStroke(1.dp, if (isSel) Color.White else chipBorder),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onUpdateText(selected.id) { it.copy(customFontPath = imp.path) } }
+                    ) {
+                        Text(
+                            imp.name,
+                            color = if (isSel) Color(0xFF0E0F13) else panelInk,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
                 }
                 item {
-                    FilterChip(
-                        selected = false,
-                        onClick = { fontPicker.launch(arrayOf("font/*", "application/octet-stream")) },
-                        label = { Text("+ Import Font") },
-                        modifier = Modifier.testTag("import_font_btn")
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = chipBg,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { fontPicker.launch(arrayOf("font/*", "application/octet-stream")) }
+                            .testTag("import_font_btn")
+                    ) {
+                        Text(
+                            "+ Import Font",
+                            color = panelInk,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
                 }
             }
 
@@ -768,38 +862,71 @@ fun TextStylePickerPanel(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterChip(
-                    selected = selected.pillEnabled,
-                    onClick = { onUpdateText(selected.id) { it.copy(pillEnabled = !it.pillEnabled) } },
-                    label = { Text("Box") }
-                )
-                FilterChip(
-                    selected = selected.outlineEnabled,
-                    onClick = { onUpdateText(selected.id) { it.copy(outlineEnabled = !it.outlineEnabled) } },
-                    label = { Text("Outline") }
-                )
-                FilterChip(
-                    selected = selected.shadowEnabled,
-                    onClick = { onUpdateText(selected.id) { it.copy(shadowEnabled = !it.shadowEnabled) } },
-                    label = { Text("Shadow") }
-                )
-                FilterChip(
-                    selected = selected.motionTrackEnabled,
-                    onClick = { onUpdateText(selected.id) { it.copy(motionTrackEnabled = !it.motionTrackEnabled) } },
-                    label = { Text(if (selected.motionTrackEnabled) "Track ON" else "Motion Track") },
-                    modifier = Modifier.testTag("text_motion_track_chip")
-                )
+                listOf(
+                    Triple("Box", selected.pillEnabled) { onUpdateText(selected.id) { it.copy(pillEnabled = !it.pillEnabled) } },
+                    Triple("Outline", selected.outlineEnabled) { onUpdateText(selected.id) { it.copy(outlineEnabled = !it.outlineEnabled) } },
+                    Triple("Shadow", selected.shadowEnabled) { onUpdateText(selected.id) { it.copy(shadowEnabled = !it.shadowEnabled) } }
+                ).forEach { (label, active, action) ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) Color.White else chipBg,
+                        border = BorderStroke(1.dp, if (active) Color.White else chipBorder),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = action)
+                    ) {
+                        Text(
+                            label,
+                            color = if (active) Color(0xFF0E0F13) else panelInk,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected.motionTrackEnabled) Color(0xFFFF3B5C) else chipBg,
+                    border = BorderStroke(1.dp, if (selected.motionTrackEnabled) Color(0xFFFF3B5C) else chipBorder),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onUpdateText(selected.id) { it.copy(motionTrackEnabled = !it.motionTrackEnabled) } }
+                        .testTag("text_motion_track_chip")
+                ) {
+                    Text(
+                        if (selected.motionTrackEnabled) "Track ON" else "Motion Track",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected.motionTrackEnabled) FontWeight.Bold else FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
             }
 
             var styleTab by remember { mutableStateOf("TEXT") }
             val styleTabs = listOf("TEXT", "BORDER", "SHADOW", "GLOW", "LABEL", "OPACITY")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(styleTabs) { tab ->
-                    FilterChip(
-                        selected = styleTab == tab,
-                        onClick = { styleTab = tab },
-                        label = { Text(tab) }
-                    )
+                    val isSel = styleTab == tab
+                    Surface(
+                        shape = RoundedCornerShape(99.dp),
+                        color = if (isSel) Color.White else chipBg,
+                        border = BorderStroke(1.dp, if (isSel) Color.White else chipBorder),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(99.dp))
+                            .clickable { styleTab = tab }
+                    ) {
+                        Text(
+                            tab,
+                            color = if (isSel) Color(0xFF0E0F13) else panelMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
 
@@ -929,15 +1056,28 @@ fun TextStylePickerPanel(
                 "LABEL" -> {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(listOf("NONE", "SHARP", "ROUNDED", "PILL")) { shapeName ->
-                            FilterChip(
-                                selected = selected.labelShape.equals(shapeName, true),
-                                onClick = {
-                                    onUpdateText(selected.id) {
-                                        it.copy(labelShape = shapeName, pillEnabled = shapeName != "NONE")
+                            val isSel = selected.labelShape.equals(shapeName, true)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSel) Color.White else chipBg,
+                                border = BorderStroke(1.dp, if (isSel) Color.White else chipBorder),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onUpdateText(selected.id) {
+                                            it.copy(labelShape = shapeName, pillEnabled = shapeName != "NONE")
+                                        }
                                     }
-                                },
-                                label = { Text(shapeName.lowercase().replaceFirstChar { ch -> ch.uppercase() }) }
-                            )
+                            ) {
+                                Text(
+                                    shapeName.lowercase().replaceFirstChar { ch -> ch.uppercase() },
+                                    color = if (isSel) Color(0xFF0E0F13) else panelInk,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
                         }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -977,14 +1117,33 @@ fun TextStylePickerPanel(
                 }
             }
 
-            Text("Animation", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "ANIMATION",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp,
+                color = panelMuted
+            )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(CreativePacks.textAnimations) { anim ->
-                    FilterChip(
-                        selected = selected.animation.equals(anim, true),
-                        onClick = { onUpdateText(selected.id) { it.copy(animation = anim) } },
-                        label = { Text(anim) }
-                    )
+                    val isSel = selected.animation.equals(anim, true)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSel) Color.White else chipBg,
+                        border = BorderStroke(1.dp, if (isSel) Color.White else chipBorder),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onUpdateText(selected.id) { it.copy(animation = anim) } }
+                    ) {
+                        Text(
+                            anim,
+                            color = if (isSel) Color(0xFF0E0F13) else panelInk,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
                 }
             }
         }
