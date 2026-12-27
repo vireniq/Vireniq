@@ -215,13 +215,10 @@ object CameraCapabilities {
         private var lastTriggerMs = 0L
         private var activeFrames = 0
 
-        override fun analyze(image: ImageProxy) {
-            try {
-                val now = System.currentTimeMillis()
-                if (now - lastTriggerMs < 3500L) {
-                    image.close()
-                    return
-                }
+        fun detectNonClosing(image: ImageProxy): Boolean {
+            val now = System.currentTimeMillis()
+            if (now - lastTriggerMs < 3500L) return false
+            return runCatching {
                 val planes = image.planes
                 if (planes.size >= 3) {
                     val yBuf = planes[0].buffer
@@ -236,7 +233,6 @@ object CameraCapabilities {
                     var sumY = 0f
                     var skinHits = 0
                     var total = 0
-                    // Sample center gesture box
                     val startX = w / 4
                     val endX = (w * 3) / 4
                     val startY = h / 4
@@ -273,13 +269,20 @@ object CameraCapabilities {
                                 activeFrames = 0
                                 lastTriggerMs = now
                                 onHandDetected()
+                                return@runCatching true
                             }
                         } else {
                             activeFrames = (activeFrames - 1).coerceAtLeast(0)
                         }
                     }
                 }
-            } catch (_: Exception) {
+                false
+            }.getOrDefault(false)
+        }
+
+        override fun analyze(image: ImageProxy) {
+            try {
+                detectNonClosing(image)
             } finally {
                 image.close()
             }

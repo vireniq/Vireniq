@@ -30,6 +30,7 @@ import com.example.data.StudioProject
 import com.example.data.TextFontStyle
 import com.example.data.TextOverlay
 import com.example.data.VideoFxPreset
+import com.example.data.canvasGradientPalettes
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -179,22 +180,25 @@ object CanvasRenderEngine {
         } else {
             when (project.canvasStyle) {
                 CanvasStyle.BLUR -> {
-                    val tiny = Bitmap.createScaledBitmap(source, 48, 48, true)
-                    val blurredBg = Bitmap.createScaledBitmap(tiny, outW, outH, true)
-                    tiny.recycle()
-                    canvas.drawBitmap(blurredBg, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
-                    blurredBg.recycle()
-                    canvas.drawColor(Color.argb(60, 0, 0, 0))
+                    val amt = project.canvasBlurAmount.coerceIn(0f, 1f)
+                    if (amt < 0.04f) {
+                        drawCenterCrop(canvas, source, RectF(0f, 0f, outW.toFloat(), outH.toFloat()))
+                    } else {
+                        val targetDim = (140 - amt * 116f).toInt().coerceIn(22, 140)
+                        val tiny = Bitmap.createScaledBitmap(source, targetDim, targetDim, true)
+                        val blurredBg = Bitmap.createScaledBitmap(tiny, outW, outH, true)
+                        tiny.recycle()
+                        canvas.drawBitmap(blurredBg, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+                        blurredBg.recycle()
+                        canvas.drawColor(Color.argb((20 + amt * 45).toInt(), 0, 0, 0))
+                    }
                 }
                 CanvasStyle.GRADIENT -> {
+                    val hexes = canvasGradientPalettes.getOrElse(project.canvasGradientIndex) { canvasGradientPalettes.first() }.second
                     val gp = Paint().apply {
                         shader = LinearGradient(
                             0f, 0f, outW.toFloat(), outH.toFloat(),
-                            intArrayOf(
-                                Color.parseColor("#1F1135"),
-                                Color.parseColor("#0A3240"),
-                                Color.parseColor("#471C17")
-                            ),
+                            hexes.map { Color.parseColor(it) }.toIntArray(),
                             null,
                             Shader.TileMode.CLAMP
                         )
@@ -276,6 +280,7 @@ object CanvasRenderEngine {
             )
         }
         canvas.drawBitmap(fg, drawMatrix, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        drawSoftFadeMasks(canvas, innerRect, project.topFadeMask, project.bottomFadeMask, project.fadeMaskColorHex)
         canvas.restore()
 
         // 4. Burn Doodles / REAL pixel-sampled Mosaic Privacy Blur strokes
@@ -375,21 +380,84 @@ object CanvasRenderEngine {
         pips: List<PipOverlayItem> = emptyList(),
         videoFx: VideoFxPreset = VideoFxPreset.NONE,
         videoFxIntensity: Float = 0.7f,
-        customWatermarkText: String = ""
+        customWatermarkText: String = "",
+        topFadeMask: Float = 0f,
+        bottomFadeMask: Float = 0f,
+        fadeMaskColorHex: String = "#000000",
+        canvasCutoutRect: RectF? = null,
+        canvasStyle: CanvasStyle = CanvasStyle.SOLID,
+        canvasColorHex: String = "#0C0C10",
+        canvasGradientIndex: Int = 0,
+        canvasBlurAmount: Float = 0.65f,
+        canvasBlurSource: Bitmap? = null
     ): Bitmap? {
+        val hasCanvasBorder = canvasCutoutRect != null && (
+            canvasCutoutRect.left > 2f || canvasCutoutRect.top > 2f ||
+                canvasCutoutRect.right < width - 2f || canvasCutoutRect.bottom < height - 2f
+            )
         if (
+            !hasCanvasBorder &&
             textOverlays.isEmpty() &&
             stickers.isEmpty() &&
             doodles.isEmpty() &&
             pips.isEmpty() &&
             videoFx == VideoFxPreset.NONE &&
+            topFadeMask <= 0.01f &&
+            bottomFadeMask <= 0.01f &&
             !includeWatermark
         ) return null
         val bmp = Bitmap.createBitmap(width.coerceAtLeast(64), height.coerceAtLeast(64), Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
+        if (hasCanvasBorder && canvasCutoutRect != null) {
+            val outW = bmp.width
+            val outH = bmp.height
+            when (canvasStyle) {
+                CanvasStyle.BLUR -> {
+                    val src = canvasBlurSource
+                    if (src != null) {
+                        val amt = canvasBlurAmount.coerceIn(0f, 1f)
+                        if (amt < 0.04f) {
+                            drawCenterCrop(canvas, src, RectF(0f, 0f, outW.toFloat(), outH.toFloat()))
+                        } else {
+                            val targetDim = (140 - amt * 116f).toInt().coerceIn(22, 140)
+                            val tiny = Bitmap.createScaledBitmap(src, targetDim, targetDim, true)
+                            val blurredBg = Bitmap.createScaledBitmap(tiny, outW, outH, true)
+                            tiny.recycle()
+                            canvas.drawBitmap(blurredBg, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+                            blurredBg.recycle()
+                            canvas.drawColor(Color.argb((20 + amt * 45).toInt(), 0, 0, 0))
+                        }
+                    } else {
+                        val bg = try { Color.parseColor(canvasColorHex) } catch (_: Exception) { Color.BLACK }
+                        canvas.drawColor(bg)
+                    }
+                }
+                CanvasStyle.GRADIENT -> {
+                    val hexes = canvasGradientPalettes.getOrElse(canvasGradientIndex) { canvasGradientPalettes.first() }.second
+                    val gp = Paint().apply {
+                        shader = LinearGradient(
+                            0f, 0f, outW.toFloat(), outH.toFloat(),
+                            hexes.map { Color.parseColor(it) }.toIntArray(),
+                            null,
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), gp)
+                }
+                CanvasStyle.SOLID -> {
+                    val bg = try { Color.parseColor(canvasColorHex) } catch (_: Exception) { Color.BLACK }
+                    canvas.drawColor(bg)
+                }
+            }
+            val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+            }
+            canvas.drawRect(canvasCutoutRect, clearPaint)
+        }
         if (videoFx != VideoFxPreset.NONE) {
             drawVideoFxStatic(canvas, bmp.width, bmp.height, videoFx, videoFxIntensity)
         }
+        drawSoftFadeMasks(canvas, RectF(0f, 0f, bmp.width.toFloat(), bmp.height.toFloat()), topFadeMask, bottomFadeMask, fadeMaskColorHex)
         if (context != null && pips.isNotEmpty()) {
             drawPipOverlays(canvas, bmp.width, bmp.height, context, pips)
         }
@@ -397,6 +465,49 @@ object CanvasRenderEngine {
         val wmLabel = customWatermarkText.trim().ifBlank { "VRENIQ" }
         drawOverlays(canvas, bmp.width, bmp.height, textOverlays, stickers, includeWatermark, wmLabel)
         return bmp
+    }
+
+    private fun drawSoftFadeMasks(
+        canvas: Canvas,
+        bounds: RectF,
+        topFade: Float,
+        bottomFade: Float,
+        colorHex: String
+    ) {
+        if (topFade <= 0.01f && bottomFade <= 0.01f) return
+        val baseColor = try { Color.parseColor(colorHex) } catch (_: Exception) { Color.BLACK }
+        val r = Color.red(baseColor)
+        val g = Color.green(baseColor)
+        val b = Color.blue(baseColor)
+        val h = bounds.height().coerceAtLeast(1f)
+        if (topFade > 0.01f) {
+            val stopH = h * (topFade * 0.55f).coerceIn(0.05f, 0.55f)
+            val alpha = ((0.35f + topFade * 0.65f).coerceIn(0f, 1f) * 255f).toInt()
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    bounds.left, bounds.top,
+                    bounds.left, bounds.top + stopH,
+                    Color.argb(alpha, r, g, b),
+                    Color.argb(0, r, g, b),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(bounds.left, bounds.top, bounds.right, bounds.top + stopH, p)
+        }
+        if (bottomFade > 0.01f) {
+            val stopH = h * (bottomFade * 0.55f).coerceIn(0.05f, 0.55f)
+            val alpha = ((0.35f + bottomFade * 0.65f).coerceIn(0f, 1f) * 255f).toInt()
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    bounds.left, bounds.bottom - stopH,
+                    bounds.left, bounds.bottom,
+                    Color.argb(0, r, g, b),
+                    Color.argb(alpha, r, g, b),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(bounds.left, bounds.bottom - stopH, bounds.right, bounds.bottom, p)
+        }
     }
 
     private fun drawVideoFxStatic(canvas: Canvas, w: Int, h: Int, fx: VideoFxPreset, intensity: Float) {

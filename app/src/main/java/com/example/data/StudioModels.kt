@@ -33,6 +33,15 @@ enum class CanvasStyle(val label: String) {
     GRADIENT("Gradient")
 }
 
+val canvasGradientPalettes: List<Pair<String, List<String>>> = listOf(
+    "Aurora" to listOf("#1F1135", "#0A3240", "#471C17"),
+    "Sunset" to listOf("#FF512F", "#DD2476", "#3E1E68"),
+    "Ocean" to listOf("#0F2027", "#203A43", "#2C5364"),
+    "Gold" to listOf("#232526", "#7A5B14", "#D4AF37"),
+    "Cotton" to listOf("#3B1C32", "#6A1E55", "#A64D79"),
+    "Slate" to listOf("#0C0C10", "#1C2541", "#3A506B")
+)
+
 enum class VideoFitMode(val label: String) {
     FIT("Fit"),
     FILL("Fill / Crop"),
@@ -423,8 +432,13 @@ data class StudioProject(
     val aspectRatio: AspectRatioPreset = AspectRatioPreset.VERTICAL_9_16,
     val canvasStyle: CanvasStyle = CanvasStyle.BLUR,
     val canvasColorHex: String = "#0C0C10",
-    val canvasPaddingDp: Float = 12f,
-    val canvasCornerDp: Float = 16f,
+    val canvasBlurAmount: Float = 0.65f,
+    val canvasGradientIndex: Int = 0,
+    val canvasPaddingDp: Float = 0f,
+    val canvasCornerDp: Float = 0f,
+    val topFadeMask: Float = 0f,
+    val bottomFadeMask: Float = 0f,
+    val fadeMaskColorHex: String = "#000000",
     val videoFitMode: VideoFitMode = VideoFitMode.FIT,
     val videoZoom: Float = 1f,
     val videoPanX: Float = 0f,

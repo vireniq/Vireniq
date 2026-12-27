@@ -1,5 +1,7 @@
 package com.example.ui.video
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -7,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +19,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -66,6 +70,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,7 +79,10 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -136,6 +144,7 @@ import com.example.data.BeautyRetouch
 import com.example.data.DoodleStroke
 import com.example.data.HslAdjustment
 import com.example.data.MaskShape
+import com.example.data.canvasGradientPalettes
 import com.example.data.PipOverlayItem
 import com.example.data.SpeedCurvePreset
 import com.example.data.StickerOverlay
@@ -214,6 +223,11 @@ fun VideoEditorScreen(
     onAspectRatio: (AspectRatioPreset) -> Unit,
     onCanvasStyle: (CanvasStyle) -> Unit,
     onCanvasColor: (String) -> Unit,
+    onCanvasBlur: (Float) -> Unit = {},
+    onCanvasGradient: (Int) -> Unit = {},
+    onTopFadeMask: (Float) -> Unit = {},
+    onBottomFadeMask: (Float) -> Unit = {},
+    onFadeMaskColor: (String) -> Unit = {},
     onCanvasPadding: (Float) -> Unit,
     onVideoFitMode: (VideoFitMode) -> Unit = {},
     onVideoZoom: (Float) -> Unit = {},
@@ -313,6 +327,28 @@ fun VideoEditorScreen(
     }
 
     val activeVideoUri = selectedClip?.uriString?.let { Uri.parse(it) }
+    val activeVideoBgFrame by produceState<Bitmap?>(initialValue = null, key1 = activeVideoUri, key2 = project.canvasStyle) {
+        val uri = activeVideoUri
+        if (uri == null || project.canvasStyle != CanvasStyle.BLUR) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(context, uri)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                    mmr.getScaledFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
+                } else {
+                    mmr.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
+            } catch (_: Exception) {
+                null
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }
+    }
     val exoPlayer = remember(activeVideoUri) {
         activeVideoUri?.let { uri ->
             ExoPlayer.Builder(context).build().apply {
@@ -362,7 +398,7 @@ fun VideoEditorScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(vertical = 2.dp),
             contentAlignment = Alignment.Center
         ) {
             val canvasBgColor = try {
@@ -372,26 +408,41 @@ fun VideoEditorScreen(
             }
             Box(
                 modifier = Modifier
-                    .aspectRatio(project.aspectRatio.ratio.coerceIn(0.45f, 2.3f))
-                    .clip(RoundedCornerShape(project.canvasCornerDp.dp))
+                    .fillMaxWidth()
+                    .aspectRatio(project.aspectRatio.ratio.coerceIn(0.45f, 2.35f))
+                    .clip(RoundedCornerShape(project.canvasCornerDp.coerceAtLeast(0f).dp))
                     .background(canvasBgColor),
                 contentAlignment = Alignment.Center
             ) {
-                // Canvas Background
+                // Canvas Background (InShot-style adjustable blur, 6 gradients, or solid colors)
+                val liveBlurDp = (project.canvasBlurAmount.coerceIn(0f, 1f) * 42f).dp
                 when (project.canvasStyle) {
-                    CanvasStyle.BLUR -> Image(
-                        painter = painterResource(R.drawable.img_sample_cinema),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().blur(22.dp)
-                    )
-                    CanvasStyle.GRADIENT -> Box(
-                        modifier = Modifier.fillMaxSize().background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF1A1024), Color(0xFF0D2B38), Color(0xFF3E1C17))
+                    CanvasStyle.BLUR -> {
+                        val realBg = activeVideoBgFrame
+                        if (realBg != null) {
+                            Image(
+                                bitmap = realBg.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize().blur(liveBlurDp)
+                            )
+                        } else {
+                            Image(
+                                painter = painterResource(R.drawable.img_sample_cinema),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize().blur(liveBlurDp)
+                            )
+                        }
+                    }
+                    CanvasStyle.GRADIENT -> {
+                        val gradHexes = canvasGradientPalettes.getOrElse(project.canvasGradientIndex) { canvasGradientPalettes.first() }.second
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(
+                                Brush.linearGradient(gradHexes.map { Color(android.graphics.Color.parseColor(it)) })
                             )
                         )
-                    )
+                    }
                     CanvasStyle.SOLID -> Unit
                 }
 
@@ -405,7 +456,7 @@ fun VideoEditorScreen(
                                 MaskShape.CIRCLE -> CircleShape
                                 MaskShape.RECT -> RoundedCornerShape(32.dp)
                                 MaskShape.LINEAR -> RoundedCornerShape(topStart = 4.dp, topEnd = 48.dp, bottomStart = 48.dp, bottomEnd = 4.dp)
-                                MaskShape.NONE -> RoundedCornerShape(10.dp)
+                                MaskShape.NONE -> RoundedCornerShape(project.canvasCornerDp.coerceAtLeast(0f).dp)
                             }
                         )
                         .onSizeChanged {
@@ -533,6 +584,37 @@ fun VideoEditorScreen(
                         fx = project.videoFx,
                         intensity = project.videoFxIntensity
                     )
+
+                    // Soft Top / Bottom Linear Fade Mask Overlay (WYSIWYG with exported video)
+                    val fadeColor = remember(project.fadeMaskColorHex) {
+                        runCatching { Color(android.graphics.Color.parseColor(project.fadeMaskColorHex)) }.getOrDefault(Color.Black)
+                    }
+                    if (project.topFadeMask > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight((project.topFadeMask * 0.55f).coerceIn(0.05f, 0.55f))
+                                .align(Alignment.TopCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(fadeColor.copy(alpha = (0.35f + project.topFadeMask * 0.65f).coerceIn(0f, 1f)), Color.Transparent)
+                                    )
+                                )
+                        )
+                    }
+                    if (project.bottomFadeMask > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight((project.bottomFadeMask * 0.55f).coerceIn(0.05f, 0.55f))
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, fadeColor.copy(alpha = (0.35f + project.bottomFadeMask * 0.65f).coerceIn(0f, 1f)))
+                                    )
+                                )
+                        )
+                    }
 
                     // Picture-in-Picture (PiP) Photo/Video Layers with Mask Shapes
                     project.pips.forEach { pip ->
@@ -990,6 +1072,24 @@ fun VideoEditorScreen(
                             FilterChip(selected = project.maskShape == m, onClick = { onMaskShape(m) }, label = { Text(m.label) })
                         }
                     }
+                    Text("Top & Bottom Soft Fade Mask", style = MaterialTheme.typography.titleSmall)
+                    StudioSliderRow("Top Fade", project.topFadeMask, 0f..1f, "${(project.topFadeMask * 100).toInt()}%", onTopFadeMask)
+                    StudioSliderRow("Bottom Fade", project.bottomFadeMask, 0f..1f, "${(project.bottomFadeMask * 100).toInt()}%", onBottomFadeMask)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Fade Color", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        listOf("#000000", "#FFFFFF", "#0E1A2B", "#2E1437", "#3B1F16").forEach { hex ->
+                            val selected = project.fadeMaskColorHex.equals(hex, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(if (selected) 28.dp else 24.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(android.graphics.Color.parseColor(hex)))
+                                    .border(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.4f), CircleShape)
+                                    .clickable { onFadeMaskColor(hex) }
+                            )
+                        }
+                    }
                 }
 
                 VideoTool.CHROMA -> Column(
@@ -1084,18 +1184,56 @@ fun VideoEditorScreen(
                             FilterChip(selected = project.canvasStyle == st, onClick = { onCanvasStyle(st) }, label = { Text(st.label) })
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        listOf("#0C0C10", "#FFFFFF", "#FF5A3D", "#12344D", "#2E1C36").forEach { hex ->
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(android.graphics.Color.parseColor(hex)))
-                                    .clickable { onCanvasColor(hex) }
-                            )
+                    if (project.canvasStyle == CanvasStyle.BLUR) {
+                        StudioSliderRow(
+                            label = "Canvas Blur",
+                            value = project.canvasBlurAmount,
+                            valueRange = 0f..1f,
+                            valueLabel = "${(project.canvasBlurAmount * 100).toInt()}%",
+                            onValueChange = onCanvasBlur
+                        )
+                    } else if (project.canvasStyle == CanvasStyle.GRADIENT) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(canvasGradientPalettes.size) { idx ->
+                                val (name, hexes) = canvasGradientPalettes[idx]
+                                val sel = project.canvasGradientIndex == idx
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(if (sel) 2.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.25f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onCanvasGradient(idx) }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 64.dp, height = 34.dp)
+                                            .background(Brush.linearGradient(hexes.map { Color(android.graphics.Color.parseColor(it)) })),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(name, style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(listOf("#0C0C10", "#FFFFFF", "#262930", "#FF5A3D", "#0E3C47", "#14213D", "#D4AF37", "#4A1D4F")) { hex ->
+                                val sel = project.canvasColorHex.equals(hex, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(if (sel) 30.dp else 26.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(android.graphics.Color.parseColor(hex)))
+                                        .border(if (sel) 2.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.4f), CircleShape)
+                                        .clickable { onCanvasColor(hex) }
+                                )
+                            }
                         }
                     }
+                    StudioSliderRow("Top Fade", project.topFadeMask, 0f..1f, "${(project.topFadeMask * 100).toInt()}%", onTopFadeMask)
+                    StudioSliderRow("Bottom Fade", project.bottomFadeMask, 0f..1f, "${(project.bottomFadeMask * 100).toInt()}%", onBottomFadeMask)
                     StudioSliderRow("Padding", project.canvasPaddingDp, 0f..36f, "${project.canvasPaddingDp.toInt()} dp", onCanvasPadding)
                 }
 

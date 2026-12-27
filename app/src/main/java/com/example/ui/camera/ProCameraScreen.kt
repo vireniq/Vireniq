@@ -1018,30 +1018,33 @@ fun ProCameraScreen(
                 }
 
                 val wantSubjectTracking = (autoSubjectTracking || mode == CameraMode.CINEMATIC) && mode != CameraMode.DUAL
-                if (wantSubjectTracking) {
-                    val analysis = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build().also {
-                            it.setAnalyzer(analysisExecutor, subjectAnalyzer)
-                        }
-                    groupBuilder.addUseCase(analysis)
-                } else if (handGestureEnabled && mode != CameraMode.DUAL) {
-                    val analysis = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build().also {
-                            it.setAnalyzer(
-                                analysisExecutor,
-                                CameraCapabilities.HandGestureAnalyzer {
-                                    scope.launch {
-                                        for (t in 3 downTo 1) {
-                                            countdownValue = t
-                                            delay(900L)
-                                        }
-                                        countdownValue = 0
-                                        triggerCapture()
-                                    }
+                val wantPalmGesture = handGestureEnabled && mode != CameraMode.DUAL
+                if (wantSubjectTracking || wantPalmGesture) {
+                    val palmAnalyzer = if (wantPalmGesture) {
+                        CameraCapabilities.HandGestureAnalyzer {
+                            scope.launch {
+                                for (t in 3 downTo 1) {
+                                    countdownValue = t
+                                    delay(900L)
                                 }
-                            )
+                                countdownValue = 0
+                                triggerCapture()
+                            }
+                        }
+                    } else null
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build().also { ia ->
+                            if (wantSubjectTracking && palmAnalyzer != null) {
+                                ia.setAnalyzer(analysisExecutor) { image ->
+                                    palmAnalyzer.detectNonClosing(image)
+                                    subjectAnalyzer.analyze(image)
+                                }
+                            } else if (wantSubjectTracking) {
+                                ia.setAnalyzer(analysisExecutor, subjectAnalyzer)
+                            } else if (palmAnalyzer != null) {
+                                ia.setAnalyzer(analysisExecutor, palmAnalyzer)
+                            }
                         }
                     groupBuilder.addUseCase(analysis)
                 }

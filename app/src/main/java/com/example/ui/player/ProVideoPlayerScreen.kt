@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
@@ -12,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.WindowManager
@@ -27,14 +29,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -63,8 +64,6 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lock
@@ -73,16 +72,13 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -102,13 +98,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,16 +110,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackGroup
@@ -141,8 +136,10 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
+import com.example.data.VideoResumeMode
 import com.example.ui.components.formatTimecode
 import com.example.ui.theme.MonoTimecodeStyle
+import com.example.viewmodel.VideoPlayerSessionViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -178,105 +175,79 @@ private data class EmbeddedTrackInfo(
     val selected: Boolean
 )
 
+private suspend fun resolveDisplayTitle(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) c.getString(idx) else null
+            } else null
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+        ?: uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Video" }
+        ?: "Video"
+}
+
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProVideoPlayerScreen(
-    initialVideoUri: Uri? = null,
+    sessionVm: VideoPlayerSessionViewModel,
     onBack: () -> Unit,
     onEditInVideoStudio: (Uri) -> Unit = {},
     onOpenMediaHub: (() -> Unit)? = null,
-    videoQueue: List<Uri> = emptyList(),
-    currentQueueIndex: Int = -1,
-    onQueueIndexChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val configuration = LocalConfiguration.current
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val scope = rememberCoroutineScope()
 
-    val uriSaver = remember {
-        Saver<Uri?, String>(
-            save = { it?.toString() ?: "" },
-            restore = { it.takeIf { s -> s.isNotEmpty() }?.let { s -> runCatching { Uri.parse(s) }.getOrNull() } }
-        )
-    }
-    val uriListSaver = remember {
-        Saver<List<Uri>, ArrayList<String>>(
-            save = { ArrayList(it.map { u -> u.toString() }) },
-            restore = { list -> list.mapNotNull { runCatching { Uri.parse(it) }.getOrNull() } }
-        )
-    }
-    val decoderSaver = remember {
-        Saver<PlayerDecoderMode, String>(save = { it.name }, restore = { runCatching { PlayerDecoderMode.valueOf(it) }.getOrDefault(PlayerDecoderMode.HW_PLUS) })
-    }
-    val resizeSaver = remember {
-        Saver<PlayerResizeMode, String>(save = { it.name }, restore = { runCatching { PlayerResizeMode.valueOf(it) }.getOrDefault(PlayerResizeMode.FIT) })
-    }
-    val orientationSaver = remember {
-        Saver<PlayerOrientationMode, String>(save = { it.name }, restore = { runCatching { PlayerOrientationMode.valueOf(it) }.getOrDefault(PlayerOrientationMode.AUTO) })
-    }
+    val session by sessionVm.session.collectAsStateWithLifecycle()
+    val historyState by sessionVm.historyState.collectAsStateWithLifecycle()
 
-    var videoUri by rememberSaveable(initialVideoUri, stateSaver = uriSaver) { mutableStateOf(initialVideoUri) }
-    var activeQueue by rememberSaveable(videoQueue, stateSaver = uriListSaver) { mutableStateOf(videoQueue) }
-    var activeQueueIdx by rememberSaveable(currentQueueIndex) { mutableIntStateOf(currentQueueIndex) }
-    var openedFromBrowser by rememberSaveable { mutableStateOf(false) }
+    val videoUri = session.videoUri
+    val activeQueue = session.activeQueue
+    val activeQueueIdx = session.activeQueueIdx
+    val openedFromBrowser = session.openedFromBrowser
+    val decoderMode = session.decoderMode
+    val resizeMode = session.resizeMode
+    val orientationMode = session.orientationMode
+    val playbackSpeed = session.playbackSpeed
+    val audioBoostDb = session.audioBoostDb
+    val audioDisabled = session.audioDisabled
+    val subtitlesDisabled = session.subtitlesDisabled
+    val loopAMs = session.loopAMs
+    val loopBMs = session.loopBMs
+    val sleepTimerMinutes = session.sleepTimerMinutes
+    val sleepDeadlineMs = session.sleepDeadlineMs
+    val externalAudioUri = session.externalAudioUri
+    val externalSubtitleUri = session.externalSubtitleUri
+    val pendingResumePrompt = session.pendingResumePrompt
+
     var hasVideoPerm by remember { mutableStateOf(hasVideoReadPermission(context)) }
     val videoPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasVideoPerm = granted
     }
-    var externalAudioUri by remember { mutableStateOf<Uri?>(null) }
-    var externalSubtitleUri by remember { mutableStateOf<Uri?>(null) }
-    var decoderMode by rememberSaveable(stateSaver = decoderSaver) { mutableStateOf(PlayerDecoderMode.HW_PLUS) }
-    var resizeMode by rememberSaveable(stateSaver = resizeSaver) { mutableStateOf(PlayerResizeMode.FIT) }
-    var orientationMode by rememberSaveable(stateSaver = orientationSaver) { mutableStateOf(PlayerOrientationMode.AUTO) }
-
-    BackHandler(enabled = videoUri != null && openedFromBrowser) {
-        videoUri = null
-        openedFromBrowser = false
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-    }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
-    var positionMs by remember { mutableLongStateOf(0L) }
+    var positionMs by remember { mutableLongStateOf(session.resumePosMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
-    var resumePosMs by rememberSaveable { mutableLongStateOf(0L) }
-    var resumePlay by rememberSaveable { mutableStateOf(true) }
-
-    var playbackSpeed by rememberSaveable { mutableFloatStateOf(1f) }
     var longPressBoost by remember { mutableStateOf(false) }
-    var audioBoostDb by rememberSaveable { mutableFloatStateOf(0f) } // 0..12 dB
-    var audioDisabled by rememberSaveable { mutableStateOf(false) }
-    var subtitlesDisabled by rememberSaveable { mutableStateOf(false) }
-
-    var loopAMs by rememberSaveable { mutableLongStateOf(-1L) }
-    var loopBMs by rememberSaveable { mutableLongStateOf(-1L) }
-    var sleepTimerMinutes by rememberSaveable { mutableIntStateOf(0) }
-    var sleepDeadlineMs by rememberSaveable { mutableLongStateOf(0L) }
-
     var zoomScale by remember { mutableFloatStateOf(1f) }
-    var isLandscape by rememberSaveable { mutableStateOf(false) }
-
-    // Apply Auto-Rotate (sensor) vs manual Landscape/Portrait whenever a video is active
-    LaunchedEffect(videoUri, orientationMode, activity) {
-        val act = activity ?: return@LaunchedEffect
-        act.requestedOrientation = if (videoUri != null) {
-            orientationMode.activityInfo
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-    }
+    var hasPreparedCurrentLoad by remember(session.loadRequestId, decoderMode) { mutableStateOf(false) }
+    var lastHistoryWriteMs by remember { mutableLongStateOf(0L) }
 
     // Gesture feedback HUD
     var gestureHudText by remember { mutableStateOf<String?>(null) }
     var gestureHudProgress by remember { mutableFloatStateOf(-1f) }
-    var gestureHudKind by remember { mutableStateOf("") } // "brightness", "volume", "seek", "speed", "resize"
-    var doubleTapSide by remember { mutableStateOf<String?>(null) } // "LEFT" or "RIGHT"
+    var gestureHudKind by remember { mutableStateOf("") }
+    var doubleTapSide by remember { mutableStateOf<String?>(null) }
 
     // Sheets
     var showDecoderSheet by remember { mutableStateOf(false) }
@@ -288,17 +259,41 @@ fun ProVideoPlayerScreen(
     var audioTracks by remember { mutableStateOf<List<EmbeddedTrackInfo>>(emptyList()) }
     var subtitleTracks by remember { mutableStateOf<List<EmbeddedTrackInfo>>(emptyList()) }
 
+    fun showHud(text: String, progress: Float = -1f, kind: String = "") {
+        gestureHudText = text
+        gestureHudProgress = progress
+        gestureHudKind = kind
+    }
+
+    // Apply Auto-Rotate (sensor) vs manual Landscape/Portrait whenever a video is active
+    LaunchedEffect(videoUri, orientationMode, activity) {
+        val act = activity ?: return@LaunchedEffect
+        act.requestedOrientation = if (videoUri != null) {
+            orientationMode.activityInfo
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    // Resolve human-readable title (fixes raw MediaStore numeric IDs)
+    LaunchedEffect(videoUri) {
+        val uri = videoUri ?: return@LaunchedEffect
+        if (session.videoTitle.isBlank() || session.videoTitle.all { it.isDigit() }) {
+            val resolved = resolveDisplayTitle(context, uri)
+            sessionVm.updateVideoTitle(uri, resolved)
+        }
+    }
+
     val galleryPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            videoUri = uri
-            externalAudioUri = null
-            externalSubtitleUri = null
-            resumePosMs = 0L
-            resumePlay = true
-            loopAMs = -1L
-            loopBMs = -1L
+            sessionVm.openVideo(
+                uri = uri,
+                queue = listOf(uri),
+                queueIndex = 0,
+                openedFromBrowser = true
+            )
         }
     }
 
@@ -311,13 +306,12 @@ fun ProVideoPlayerScreen(
                     uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            videoUri = uri
-            externalAudioUri = null
-            externalSubtitleUri = null
-            resumePosMs = 0L
-            resumePlay = true
-            loopAMs = -1L
-            loopBMs = -1L
+            sessionVm.openVideo(
+                uri = uri,
+                queue = listOf(uri),
+                queueIndex = 0,
+                openedFromBrowser = true
+            )
         }
     }
 
@@ -325,8 +319,7 @@ fun ProVideoPlayerScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            externalAudioUri = uri
-            audioDisabled = false
+            sessionVm.setExternalAudioUri(uri)
             Toast.makeText(context, "External audio track loaded!", Toast.LENGTH_SHORT).show()
         }
     }
@@ -335,8 +328,7 @@ fun ProVideoPlayerScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            externalSubtitleUri = uri
-            subtitlesDisabled = false
+            sessionVm.setExternalSubtitleUri(uri)
             Toast.makeText(context, "Subtitle file loaded!", Toast.LENGTH_SHORT).show()
         }
     }
@@ -396,7 +388,6 @@ fun ProVideoPlayerScreen(
         }
     }
 
-    // Refresh embedded tracks when ExoPlayer updates Tracks
     fun refreshTrackLists(tracks: Tracks) {
         val aList = mutableListOf<EmbeddedTrackInfo>()
         val sList = mutableListOf<EmbeddedTrackInfo>()
@@ -434,14 +425,52 @@ fun ProVideoPlayerScreen(
         subtitleTracks = sList
     }
 
-    // Attach listener & load current video + optional external audio/subtitle
+    fun saveNow() {
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        sessionVm.saveBeforeDispose(
+            positionMs = pos,
+            durationMs = dur,
+            playWhenReady = exoPlayer.playWhenReady,
+            saveToHistory = hasPreparedCurrentLoad
+        )
+    }
+
+    fun handleBackFromVideo() {
+        saveNow()
+        if (openedFromBrowser) {
+            sessionVm.returnToBrowser()
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            onBack()
+        }
+    }
+
+    BackHandler(enabled = videoUri != null && openedFromBrowser) {
+        handleBackFromVideo()
+    }
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (!playing && hasPreparedCurrentLoad) {
+                    saveNow()
+                }
                 activity?.window?.let { win ->
                     if (playing) win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     else win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    hasPreparedCurrentLoad = true
+                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                } else if (playbackState == Player.STATE_ENDED) {
+                    val dur = exoPlayer.duration.coerceAtLeast(durationMs)
+                    sessionVm.onVideoEnded(dur)
                 }
             }
 
@@ -449,12 +478,14 @@ fun ProVideoPlayerScreen(
                 refreshTrackLists(tracks)
             }
 
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            override fun onPlayerError(error: PlaybackException) {
                 if (decoderMode == PlayerDecoderMode.HW) {
                     Toast.makeText(context, "HW decode stalled — switching to HW+ fallback!", Toast.LENGTH_SHORT).show()
-                    resumePosMs = exoPlayer.currentPosition
-                    resumePlay = true
-                    decoderMode = PlayerDecoderMode.HW_PLUS
+                    sessionVm.setDecoderMode(
+                        mode = PlayerDecoderMode.HW_PLUS,
+                        currentPosMs = exoPlayer.currentPosition.coerceAtLeast(session.resumePosMs),
+                        playWhenReady = true
+                    )
                 } else {
                     Toast.makeText(context, "Playback error: ${error.localizedMessage ?: "Unsupported format"}", Toast.LENGTH_LONG).show()
                 }
@@ -462,8 +493,7 @@ fun ProVideoPlayerScreen(
         }
         exoPlayer.addListener(listener)
         onDispose {
-            resumePosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            resumePlay = exoPlayer.playWhenReady
+            saveNow()
             exoPlayer.removeListener(listener)
             runCatching { loudnessEnhancer?.release() }
             exoPlayer.release()
@@ -471,21 +501,25 @@ fun ProVideoPlayerScreen(
         }
     }
 
-    // Reset brightness & orientation when leaving player screen completely
+    // Reset brightness & orientation ONLY when actually leaving player (NEVER during rotation!)
     DisposableEffect(Unit) {
         onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            activity?.window?.let { win ->
-                val lp = win.attributes
-                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                win.attributes = lp
+            if (activity?.isChangingConfigurations != true) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                activity?.window?.let { win ->
+                    val lp = win.attributes
+                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    win.attributes = lp
+                }
             }
         }
     }
 
-    // Load media source whenever videoUri, externalAudioUri, externalSubtitleUri or decoderMode changes
-    LaunchedEffect(exoPlayer, videoUri, externalAudioUri, externalSubtitleUri) {
+    // Load media source whenever videoUri, externalAudioUri, externalSubtitleUri, decoderMode, or loadRequestId changes
+    LaunchedEffect(exoPlayer, videoUri, externalAudioUri, externalSubtitleUri, session.loadRequestId) {
         val vUri = videoUri ?: return@LaunchedEffect
+        val initialTargetPos = session.resumePosMs
+        val initialAutoPlay = session.resumePlay && session.pendingResumePrompt == null
         val itemBuilder = MediaItem.Builder().setUri(vUri)
         externalSubtitleUri?.let { sUri ->
             val resolvedType = runCatching { context.contentResolver.getType(sUri) }.getOrNull().orEmpty().lowercase(Locale.US)
@@ -515,8 +549,14 @@ fun ProVideoPlayerScreen(
             exoPlayer.setMediaItem(mainItem)
         }
         exoPlayer.prepare()
-        if (resumePosMs > 0L) exoPlayer.seekTo(resumePosMs)
-        exoPlayer.playWhenReady = resumePlay
+        if (initialTargetPos > 0L) {
+            exoPlayer.seekTo(initialTargetPos)
+            positionMs = initialTargetPos
+            if (initialAutoPlay && historyState.resumeMode == VideoResumeMode.ALWAYS_RESUME && initialTargetPos >= 3_000L) {
+                showHud("Resumed from ${formatTimecode(initialTargetPos)}", kind = "seek")
+            }
+        }
+        exoPlayer.playWhenReady = initialAutoPlay
         exoPlayer.playbackParameters = PlaybackParameters(if (longPressBoost) 2f else playbackSpeed)
     }
 
@@ -526,19 +566,30 @@ fun ProVideoPlayerScreen(
         exoPlayer.playbackParameters = PlaybackParameters(eff)
     }
 
-    // Poll position, enforce A-B repeat & sleep timer
-    LaunchedEffect(exoPlayer, loopAMs, loopBMs, sleepDeadlineMs) {
+    // Poll position, enforce A-B repeat & sleep timer, persist progress every ~1.5s
+    LaunchedEffect(exoPlayer, loopAMs, loopBMs, sleepDeadlineMs, videoUri, pendingResumePrompt) {
         while (true) {
-            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            durationMs = exoPlayer.duration.coerceAtLeast(0L)
-            resumePosMs = positionMs
-            if (loopAMs >= 0L && loopBMs > loopAMs + 300L && positionMs >= loopBMs) {
+            val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val curDur = exoPlayer.duration.coerceAtLeast(0L)
+            val ready = exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING
+            if (pendingResumePrompt == null) {
+                if (hasPreparedCurrentLoad || curPos > 0L) {
+                    positionMs = curPos
+                }
+                if (curDur > 0L) durationMs = curDur
+
+                val now = System.currentTimeMillis()
+                if (ready && hasPreparedCurrentLoad && videoUri != null && (now - lastHistoryWriteMs >= 1500L)) {
+                    lastHistoryWriteMs = now
+                    sessionVm.updatePlaybackCheckpoint(curPos, curDur, isPlayingOrReady = true)
+                }
+            }
+            if (loopAMs >= 0L && loopBMs > loopAMs + 300L && curPos >= loopBMs) {
                 exoPlayer.seekTo(loopAMs)
             }
             if (sleepDeadlineMs > 0L && System.currentTimeMillis() >= sleepDeadlineMs) {
                 exoPlayer.pause()
-                sleepDeadlineMs = 0L
-                sleepTimerMinutes = 0
+                sessionVm.setSleepTimer(0, 0L)
                 Toast.makeText(context, "Sleep timer finished — paused.", Toast.LENGTH_SHORT).show()
             }
             delay(250L)
@@ -562,37 +613,30 @@ fun ProVideoPlayerScreen(
     }
 
     // Auto-hide controls while playing
-    LaunchedEffect(controlsVisible, isPlaying, isLocked, showAudioSheet, showSubtitleSheet, showDecoderSheet, showMoreSheet, showSpeedSheet) {
+    LaunchedEffect(controlsVisible, isPlaying, isLocked, pendingResumePrompt, showAudioSheet, showSubtitleSheet, showDecoderSheet, showMoreSheet, showSpeedSheet) {
         val anySheet = showAudioSheet || showSubtitleSheet || showDecoderSheet || showMoreSheet || showSpeedSheet
-        if (controlsVisible && isPlaying && !isLocked && !anySheet) {
+        if (controlsVisible && isPlaying && !isLocked && pendingResumePrompt == null && !anySheet) {
             delay(4200L)
             controlsVisible = false
         }
     }
 
-    fun showHud(text: String, progress: Float = -1f, kind: String = "") {
-        gestureHudText = text
-        gestureHudProgress = progress
-        gestureHudKind = kind
-    }
-
     fun cycleResizeMode() {
         val nextIdx = (PlayerResizeMode.entries.indexOf(resizeMode) + 1) % PlayerResizeMode.entries.size
-        resizeMode = PlayerResizeMode.entries[nextIdx]
-        showHud("Screen: ${resizeMode.label}", kind = "resize")
+        val next = PlayerResizeMode.entries[nextIdx]
+        sessionVm.setResizeMode(next)
+        showHud("Screen: ${next.label}", kind = "resize")
     }
 
     fun toggleOrientation() {
-        val cfg = context.resources.configuration
-        val currentlyLandscape = cfg.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        saveNow()
+        val currentlyLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val nextMode = if (currentlyLandscape) {
-            isLandscape = false
             PlayerOrientationMode.PORTRAIT
         } else {
-            isLandscape = true
             PlayerOrientationMode.LANDSCAPE
         }
-        orientationMode = nextMode
+        sessionVm.setOrientationMode(nextMode)
         activity?.requestedOrientation = nextMode.activityInfo
         showHud("Rotation: ${nextMode.label}", kind = "resize")
     }
@@ -641,7 +685,7 @@ fun ProVideoPlayerScreen(
         }
     }
 
-    val titleText = remember(videoUri) {
+    val titleText = session.videoTitle.ifBlank {
         videoUri?.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Video" } ?: "Vreniq Player"
     }
 
@@ -655,29 +699,39 @@ fun ProVideoPlayerScreen(
                 hasPermission = hasVideoPerm,
                 decoderMode = decoderMode,
                 resizeMode = resizeMode,
+                historyState = historyState,
+                browserView = session.browserView,
+                sortOption = session.sortOption,
+                selectedFolderId = session.selectedFolderId,
+                onBrowserViewChange = sessionVm::setBrowserView,
+                onSortOptionChange = sessionVm::setSortOption,
+                onSelectedFolderChange = sessionVm::setSelectedFolderId,
+                onResumeModeChange = sessionVm::setResumeMode,
+                onClearHistory = {
+                    sessionVm.clearWatchHistory()
+                    Toast.makeText(context, "Watch history cleared", Toast.LENGTH_SHORT).show()
+                },
                 onRequestPermission = { videoPermLauncher.launch(requiredVideoPermission()) },
                 onOpenGalleryPicker = {
                     galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                 },
                 onOpenFilesPicker = { filePicker.launch(arrayOf("video/*")) },
-                onDecoderChange = { decoderMode = it },
-                onResizeChange = { resizeMode = it },
-                onPlayVideo = { uri, queue, idx ->
-                    videoUri = uri
-                    activeQueue = queue
-                    activeQueueIdx = idx
-                    openedFromBrowser = true
-                    externalAudioUri = null
-                    externalSubtitleUri = null
-                    resumePosMs = 0L
-                    resumePlay = true
-                    loopAMs = -1L
-                    loopBMs = -1L
+                onDecoderChange = { sessionVm.setDecoderMode(it) },
+                onResizeChange = sessionVm::setResizeMode,
+                onPlayVideo = { uri, queue, idx, title, folder ->
+                    sessionVm.openVideo(
+                        uri = uri,
+                        queue = queue,
+                        queueIndex = idx,
+                        openedFromBrowser = true,
+                        title = title,
+                        folderName = folder
+                    )
                 },
                 onBack = onBack
             )
         } else {
-            // Video Surface (TextureView layout so pinch-to-zoom scales reliably across all devices)
+            // Video Surface
             AndroidView(
                 factory = { ctx ->
                     val pv = LayoutInflater.from(ctx).inflate(
@@ -704,8 +758,8 @@ fun ProVideoPlayerScreen(
                     }
             )
 
-            // Gesture surface overlay (disabled while screen is locked)
-            if (!isLocked) {
+            // Gesture surface overlay (disabled while locked or resume prompt is active)
+            if (!isLocked && pendingResumePrompt == null) {
                 var horizAccum by remember { mutableFloatStateOf(0f) }
                 var startSeekPos by remember { mutableLongStateOf(0L) }
                 var brightnessAccum by remember { mutableFloatStateOf(0.5f) }
@@ -774,7 +828,7 @@ fun ProVideoPlayerScreen(
                             }
                         }
                 ) {
-                    // Left side vertical swipe = Brightness (MX-style)
+                    // Left side vertical swipe = Brightness
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -807,7 +861,7 @@ fun ProVideoPlayerScreen(
                                 )
                             }
                     )
-                    // Right side vertical swipe = Volume (MX-style fractional accumulator for smooth control)
+                    // Right side vertical swipe = Volume
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
@@ -836,8 +890,7 @@ fun ProVideoPlayerScreen(
                             }
                     )
                 }
-            } else {
-                // Tap anywhere while locked briefly shows unlock button
+            } else if (isLocked) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -871,7 +924,7 @@ fun ProVideoPlayerScreen(
                 }
             }
 
-            // MX-Style Vertical Side Bar for Brightness (displayed opposite left thumb)
+            // Vertical gesture bars
             AnimatedVisibility(
                 visible = gestureHudText != null && gestureHudKind == "brightness",
                 enter = fadeIn(), exit = fadeOut(),
@@ -884,8 +937,6 @@ fun ProVideoPlayerScreen(
                     accentColor = Color(0xFFFFD54F)
                 )
             }
-
-            // MX-Style Vertical Side Bar for Volume (displayed opposite right thumb)
             AnimatedVisibility(
                 visible = gestureHudText != null && gestureHudKind == "volume",
                 enter = fadeIn(), exit = fadeOut(),
@@ -899,7 +950,7 @@ fun ProVideoPlayerScreen(
                 )
             }
 
-            // Floating Center HUD Pill (Seek / Speed / Resize)
+            // Floating Center HUD Pill
             AnimatedVisibility(
                 visible = gestureHudText != null && gestureHudKind != "brightness" && gestureHudKind != "volume",
                 enter = fadeIn(), exit = fadeOut(),
@@ -934,8 +985,8 @@ fun ProVideoPlayerScreen(
                 }
             }
 
-            // Quick Zoom Reset chip when user has pinched in
-            if (!isLocked && zoomScale > 1.02f && controlsVisible) {
+            // Quick Zoom Reset chip
+            if (!isLocked && pendingResumePrompt == null && zoomScale > 1.02f && controlsVisible) {
                 Surface(
                     shape = RoundedCornerShape(99.dp),
                     color = Color.Black.copy(alpha = 0.72f),
@@ -962,7 +1013,7 @@ fun ProVideoPlayerScreen(
                 }
             }
 
-            // Lock button when screen is locked
+            // Lock button when locked
             if (isLocked) {
                 AnimatedVisibility(
                     visible = controlsVisible,
@@ -979,8 +1030,8 @@ fun ProVideoPlayerScreen(
                         }
                     }
                 }
-            } else {
-                // Full MX-style Top & Bottom Overlay Controls
+            } else if (pendingResumePrompt == null) {
+                // Top & Bottom Controls Overlay
                 AnimatedVisibility(
                     visible = controlsVisible,
                     enter = fadeIn(), exit = fadeOut(),
@@ -998,15 +1049,7 @@ fun ProVideoPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
-                                onClick = {
-                                    if (openedFromBrowser) {
-                                        videoUri = null
-                                        openedFromBrowser = false
-                                        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                                    } else {
-                                        onBack()
-                                    }
-                                },
+                                onClick = ::handleBackFromVideo,
                                 modifier = Modifier.testTag("mx_back_btn")
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
@@ -1021,13 +1064,15 @@ fun ProVideoPlayerScreen(
                             )
                             if (onOpenMediaHub != null) {
                                 IconButton(
-                                    onClick = onOpenMediaHub,
+                                    onClick = {
+                                        saveNow()
+                                        onOpenMediaHub()
+                                    },
                                     modifier = Modifier.testTag("mx_open_gallery_hub_btn")
                                 ) {
                                     Icon(Icons.Rounded.PhotoLibrary, "Open Gallery & Media Hub", tint = Color(0xFF00E5FF))
                                 }
                             }
-                            // HW / HW+ / SW Decoder Pill
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = Color(0xFF00C2FF).copy(alpha = 0.22f),
@@ -1070,7 +1115,6 @@ fun ProVideoPlayerScreen(
                                 .align(Alignment.BottomCenter),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            // Seek Slider + timestamps
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1094,7 +1138,6 @@ fun ProVideoPlayerScreen(
                                 Text(formatTimecode(durationMs), color = Color.White.copy(alpha = 0.85f), style = MonoTimecodeStyle)
                             }
 
-                            // Transport row (centered — never crowds on compact portrait screens)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.Center,
@@ -1104,16 +1147,8 @@ fun ProVideoPlayerScreen(
                                     IconButton(
                                         enabled = activeQueueIdx > 0,
                                         onClick = {
-                                            val prevIdx = (activeQueueIdx - 1).coerceAtLeast(0)
-                                            activeQueueIdx = prevIdx
-                                            videoUri = activeQueue[prevIdx]
-                                            externalAudioUri = null
-                                            externalSubtitleUri = null
-                                            resumePosMs = 0L
-                                            resumePlay = true
-                                            loopAMs = -1L
-                                            loopBMs = -1L
-                                            if (!openedFromBrowser) onQueueIndexChange(prevIdx)
+                                            saveNow()
+                                            sessionVm.switchQueueIndex((activeQueueIdx - 1).coerceAtLeast(0))
                                         },
                                         modifier = Modifier.testTag("mx_prev_video_btn")
                                     ) {
@@ -1162,16 +1197,8 @@ fun ProVideoPlayerScreen(
                                     IconButton(
                                         enabled = activeQueueIdx < activeQueue.lastIndex,
                                         onClick = {
-                                            val nextIdx = (activeQueueIdx + 1).coerceAtMost(activeQueue.lastIndex)
-                                            activeQueueIdx = nextIdx
-                                            videoUri = activeQueue[nextIdx]
-                                            externalAudioUri = null
-                                            externalSubtitleUri = null
-                                            resumePosMs = 0L
-                                            resumePlay = true
-                                            loopAMs = -1L
-                                            loopBMs = -1L
-                                            if (!openedFromBrowser) onQueueIndexChange(nextIdx)
+                                            saveNow()
+                                            sessionVm.switchQueueIndex((activeQueueIdx + 1).coerceAtMost(activeQueue.lastIndex))
                                         },
                                         modifier = Modifier.testTag("mx_next_video_btn")
                                     ) {
@@ -1185,7 +1212,6 @@ fun ProVideoPlayerScreen(
                                 }
                             }
 
-                            // Utility row (Lock / Rotate / Fit-Stretch / Open File)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1195,7 +1221,7 @@ fun ProVideoPlayerScreen(
                                     IconButton(onClick = { isLocked = true }, modifier = Modifier.testTag("mx_lock_btn")) {
                                         Icon(Icons.Rounded.Lock, "Lock controls", tint = Color.White)
                                     }
-                                    IconButton(onClick = { toggleOrientation() }, modifier = Modifier.testTag("mx_rotate_btn")) {
+                                    IconButton(onClick = ::toggleOrientation, modifier = Modifier.testTag("mx_rotate_btn")) {
                                         Icon(Icons.Rounded.ScreenRotation, "Rotate screen", tint = Color.White)
                                     }
                                 }
@@ -1228,19 +1254,12 @@ fun ProVideoPlayerScreen(
                                 }
                             }
 
-                            // Active indicator chips (Speed / A-B Loop / Audio Boost / Sleep Timer)
                             val showBadges = playbackSpeed != 1f || loopAMs >= 0L || audioBoostDb > 0.1f || sleepDeadlineMs > 0L
                             if (showBadges) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (playbackSpeed != 1f) {
-                                        StatusBadge("${"%.2f".format(playbackSpeed)}×")
-                                    }
-                                    if (audioBoostDb > 0.1f) {
-                                        StatusBadge("Boost +${audioBoostDb.toInt()}dB")
-                                    }
-                                    if (loopAMs >= 0L) {
-                                        StatusBadge(if (loopBMs > loopAMs) "Loop A–B" else "A: ${formatTimecode(loopAMs)}")
-                                    }
+                                    if (playbackSpeed != 1f) StatusBadge("${"%.2f".format(playbackSpeed)}×")
+                                    if (audioBoostDb > 0.1f) StatusBadge("Boost +${audioBoostDb.toInt()}dB")
+                                    if (loopAMs >= 0L) StatusBadge(if (loopBMs > loopAMs) "Loop A–B" else "A: ${formatTimecode(loopAMs)}")
                                     if (sleepDeadlineMs > 0L) {
                                         val remMin = ((sleepDeadlineMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
                                         StatusBadge("Sleep ${remMin}m")
@@ -1251,10 +1270,33 @@ fun ProVideoPlayerScreen(
                     }
                 }
             }
+
+            // MX Player-style "Continue Watching / Start Over" Prompt Overlay
+            pendingResumePrompt?.let { prompt ->
+                VideoResumePromptOverlay(
+                    prompt = prompt,
+                    onResume = {
+                        sessionVm.resolveResumeChoice(resumeFromSaved = true)
+                        exoPlayer.seekTo(prompt.positionMs)
+                        positionMs = prompt.positionMs
+                        exoPlayer.playWhenReady = true
+                        exoPlayer.play()
+                        showHud("Resumed from ${formatTimecode(prompt.positionMs)}", kind = "seek")
+                    },
+                    onStartOver = {
+                        sessionVm.resolveResumeChoice(resumeFromSaved = false)
+                        exoPlayer.seekTo(0L)
+                        positionMs = 0L
+                        exoPlayer.playWhenReady = true
+                        exoPlayer.play()
+                        showHud("Starting from 00:00", kind = "seek")
+                    }
+                )
+            }
         }
     }
 
-    // --- Decoder Selection Sheet (HW / HW+ / SW) ---
+    // --- Decoder Selection Sheet ---
     if (showDecoderSheet) {
         ModalBottomSheet(onDismissRequest = { showDecoderSheet = false }) {
             Column(
@@ -1278,9 +1320,11 @@ fun ProVideoPlayerScreen(
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
                                 if (decoderMode != mode) {
-                                    resumePosMs = exoPlayer.currentPosition
-                                    resumePlay = exoPlayer.playWhenReady
-                                    decoderMode = mode
+                                    sessionVm.setDecoderMode(
+                                        mode = mode,
+                                        currentPosMs = exoPlayer.currentPosition.coerceAtLeast(positionMs),
+                                        playWhenReady = exoPlayer.playWhenReady
+                                    )
                                 }
                                 showDecoderSheet = false
                             }
@@ -1291,10 +1335,7 @@ fun ProVideoPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primary
-                            ) {
+                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primary) {
                                 Text(
                                     mode.badge,
                                     color = MaterialTheme.colorScheme.onPrimary,
@@ -1316,7 +1357,7 @@ fun ProVideoPlayerScreen(
         }
     }
 
-    // --- Multi-Audio Track + External Audio + Loudness Boost Sheet ---
+    // --- Audio Tracks & Boost Sheet ---
     if (showAudioSheet) {
         ModalBottomSheet(onDismissRequest = { showAudioSheet = false }) {
             Column(
@@ -1324,8 +1365,6 @@ fun ProVideoPlayerScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Audio Tracks & Volume Boost", style = MaterialTheme.typography.headlineSmall)
-
-                // Volume Boost (+12 dB)
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1338,14 +1377,12 @@ fun ProVideoPlayerScreen(
                         }
                         Slider(
                             value = audioBoostDb,
-                            onValueChange = { audioBoostDb = it },
+                            onValueChange = { sessionVm.setAudioBoostDb(it) },
                             valueRange = 0f..12f,
                             modifier = Modifier.testTag("mx_audio_boost_slider")
                         )
                     }
                 }
-
-                // Embedded Tracks
                 Text("Available Audio Tracks", style = MaterialTheme.typography.titleSmall)
                 if (audioTracks.isEmpty()) {
                     Text("Default single audio track active (open an MKV/multi-dub video to switch languages).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1359,7 +1396,7 @@ fun ProVideoPlayerScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
-                                        audioDisabled = false
+                                        sessionVm.setAudioDisabled(false)
                                         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                             .buildUpon()
                                             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
@@ -1380,14 +1417,14 @@ fun ProVideoPlayerScreen(
                         }
                     }
                 }
-
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = {
-                            audioDisabled = !audioDisabled
+                            val next = !audioDisabled
+                            sessionVm.setAudioDisabled(next)
                             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                 .buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, audioDisabled)
+                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, next)
                                 .build()
                             showAudioSheet = false
                         },
@@ -1429,7 +1466,7 @@ fun ProVideoPlayerScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable {
-                                    subtitlesDisabled = false
+                                    sessionVm.setSubtitlesDisabled(false)
                                     exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                         .buildUpon()
                                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -1452,10 +1489,11 @@ fun ProVideoPlayerScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = {
-                            subtitlesDisabled = !subtitlesDisabled
+                            val next = !subtitlesDisabled
+                            sessionVm.setSubtitlesDisabled(next)
                             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                 .buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subtitlesDisabled)
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, next)
                                 .build()
                             showSubtitleSheet = false
                         },
@@ -1480,7 +1518,7 @@ fun ProVideoPlayerScreen(
         }
     }
 
-    // --- Playback Speed Sheet (0.25x - 4.0x) ---
+    // --- Playback Speed Sheet ---
     if (showSpeedSheet) {
         ModalBottomSheet(onDismissRequest = { showSpeedSheet = false }) {
             Column(
@@ -1493,7 +1531,7 @@ fun ProVideoPlayerScreen(
                 }
                 Slider(
                     value = playbackSpeed,
-                    onValueChange = { playbackSpeed = (kotlin.math.round(it * 20f) / 20f).coerceIn(0.25f, 4f) },
+                    onValueChange = { sessionVm.setPlaybackSpeed((kotlin.math.round(it * 20f) / 20f).coerceIn(0.25f, 4f)) },
                     valueRange = 0.25f..4f,
                     modifier = Modifier.testTag("mx_speed_slider")
                 )
@@ -1501,7 +1539,7 @@ fun ProVideoPlayerScreen(
                     items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)) { spd ->
                         FilterChip(
                             selected = kotlin.math.abs(playbackSpeed - spd) < 0.03f,
-                            onClick = { playbackSpeed = spd },
+                            onClick = { sessionVm.setPlaybackSpeed(spd) },
                             label = { Text("${if (spd % 1f == 0f) spd.toInt().toString() else spd.toString()}×") }
                         )
                     }
@@ -1512,7 +1550,7 @@ fun ProVideoPlayerScreen(
         }
     }
 
-    // --- More Options Sheet (Fit/Stretch, A-B Repeat, Sleep Timer, Snapshot, Edit) ---
+    // --- More Options Sheet ---
     if (showMoreSheet) {
         ModalBottomSheet(onDismissRequest = { showMoreSheet = false }) {
             Column(
@@ -1526,7 +1564,7 @@ fun ProVideoPlayerScreen(
                     items(PlayerResizeMode.entries) { mode ->
                         FilterChip(
                             selected = resizeMode == mode,
-                            onClick = { resizeMode = mode },
+                            onClick = { sessionVm.setResizeMode(mode) },
                             label = { Text(mode.label) },
                             modifier = Modifier.testTag("mx_resize_chip_${mode.name.lowercase()}")
                         )
@@ -1539,8 +1577,8 @@ fun ProVideoPlayerScreen(
                         FilterChip(
                             selected = orientationMode == mode,
                             onClick = {
-                                orientationMode = mode
-                                isLandscape = mode == PlayerOrientationMode.LANDSCAPE
+                                saveNow()
+                                sessionVm.setOrientationMode(mode)
                                 activity?.requestedOrientation = mode.activityInfo
                             },
                             label = { Text(mode.label) },
@@ -1549,15 +1587,26 @@ fun ProVideoPlayerScreen(
                     }
                 }
 
+                Text("Resume Playback", style = MaterialTheme.typography.titleSmall)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(VideoResumeMode.entries) { mode ->
+                        FilterChip(
+                            selected = historyState.resumeMode == mode,
+                            onClick = { sessionVm.setResumeMode(mode) },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+
                 Text("A–B Repeat Loop", style = MaterialTheme.typography.titleSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { loopAMs = positionMs }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { sessionVm.setLoopPoints(positionMs, loopBMs) }, modifier = Modifier.weight(1f)) {
                         Text(if (loopAMs >= 0L) "A: ${formatTimecode(loopAMs)}" else "Set A")
                     }
-                    OutlinedButton(onClick = { if (loopAMs >= 0L && positionMs > loopAMs) loopBMs = positionMs }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(onClick = { if (loopAMs >= 0L && positionMs > loopAMs) sessionVm.setLoopPoints(loopAMs, positionMs) }, modifier = Modifier.weight(1f)) {
                         Text(if (loopBMs > 0L) "B: ${formatTimecode(loopBMs)}" else "Set B")
                     }
-                    TextButton(onClick = { loopAMs = -1L; loopBMs = -1L }) {
+                    TextButton(onClick = { sessionVm.setLoopPoints(-1L, -1L) }) {
                         Text("Clear")
                     }
                 }
@@ -1568,8 +1617,10 @@ fun ProVideoPlayerScreen(
                         FilterChip(
                             selected = sleepTimerMinutes == mins,
                             onClick = {
-                                sleepTimerMinutes = mins
-                                sleepDeadlineMs = if (mins > 0) System.currentTimeMillis() + mins * 60_000L else 0L
+                                sessionVm.setSleepTimer(
+                                    minutes = mins,
+                                    deadlineMs = if (mins > 0) System.currentTimeMillis() + mins * 60_000L else 0L
+                                )
                             },
                             label = { Text(if (mins == 0) "Off" else "${mins}m") }
                         )
@@ -1591,6 +1642,7 @@ fun ProVideoPlayerScreen(
                     OutlinedButton(
                         onClick = {
                             val u = videoUri
+                            saveNow()
                             showMoreSheet = false
                             if (u != null) onEditInVideoStudio(u)
                         },

@@ -191,9 +191,47 @@ object MediaExportEngine {
                 .build()
         }
 
+        var canvasCutoutRect: android.graphics.RectF? = null
+        var canvasBlurSource: Bitmap? = null
+        if (project.videoFitMode == VideoFitMode.FIT || project.canvasPaddingDp > 0.5f) {
+            val firstUri = mainClips.firstOrNull()?.uriString?.let { Uri.parse(it) }
+            if (firstUri != null) {
+                val mmr = android.media.MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(context, firstUri)
+                    val vw = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toFloatOrNull() ?: 0f
+                    val vh = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toFloatOrNull() ?: 0f
+                    val vRot = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    val effW = if (vRot == 90 || vRot == 270) vh else vw
+                    val effH = if (vRot == 90 || vRot == 270) vw else vh
+                    if (effW > 0f && effH > 0f) {
+                        val padPx = (project.canvasPaddingDp / 180f) * minOf(targetWidth, evenTargetHeight)
+                        val availW = (targetWidth - padPx * 2f).coerceAtLeast(16f)
+                        val availH = (evenTargetHeight - padPx * 2f).coerceAtLeast(16f)
+                        val scale = minOf(availW / effW, availH / effH)
+                        val drawW = effW * scale
+                        val drawH = effH * scale
+                        val left = (targetWidth - drawW) / 2f
+                        val top = (evenTargetHeight - drawH) / 2f
+                        canvasCutoutRect = android.graphics.RectF(left, top, left + drawW, top + drawH)
+                    }
+                    if (project.canvasStyle == com.example.data.CanvasStyle.BLUR) {
+                        canvasBlurSource = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            mmr.getScaledFrameAtTime(500_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 320)
+                        } else {
+                            mmr.getFrameAtTime(500_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    runCatching { mmr.release() }
+                }
+            }
+        }
+
         val overlayEffect = CanvasRenderEngine.buildOverlayBitmap(
             width = targetWidth,
-            height = targetHeight,
+            height = evenTargetHeight,
             textOverlays = project.textOverlays,
             stickers = project.stickers,
             includeWatermark = config.includeWatermark,
@@ -202,8 +240,18 @@ object MediaExportEngine {
             pips = project.pips,
             videoFx = project.videoFx,
             videoFxIntensity = project.videoFxIntensity,
-            customWatermarkText = config.customWatermarkText
+            customWatermarkText = config.customWatermarkText,
+            topFadeMask = project.topFadeMask,
+            bottomFadeMask = project.bottomFadeMask,
+            fadeMaskColorHex = project.fadeMaskColorHex,
+            canvasCutoutRect = canvasCutoutRect,
+            canvasStyle = project.canvasStyle,
+            canvasColorHex = project.canvasColorHex,
+            canvasGradientIndex = project.canvasGradientIndex,
+            canvasBlurAmount = project.canvasBlurAmount,
+            canvasBlurSource = canvasBlurSource
         )
+        canvasBlurSource?.let { if (!it.isRecycled) it.recycle() }
         val stabZoom = when (project.stabilizeLevel) {
             1 -> 1.05f
             2 -> 1.10f

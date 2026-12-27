@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -108,6 +110,7 @@ import com.example.data.StickerOverlay
 import com.example.data.StudioProject
 import com.example.data.TextFontStyle
 import com.example.data.TextOverlay
+import com.example.data.canvasGradientPalettes
 import com.example.media.ColorGradingEngine
 import com.example.ui.components.AiBadgeChip
 import com.example.ui.components.AnimatedStickerStageItem
@@ -150,6 +153,11 @@ fun PhotoStudioScreen(
     onAspectRatio: (AspectRatioPreset) -> Unit,
     onCanvasStyle: (CanvasStyle) -> Unit,
     onCanvasColor: (String) -> Unit,
+    onCanvasBlur: (Float) -> Unit = {},
+    onCanvasGradient: (Int) -> Unit = {},
+    onTopFadeMask: (Float) -> Unit = {},
+    onBottomFadeMask: (Float) -> Unit = {},
+    onFadeMaskColor: (String) -> Unit = {},
     onCanvasPadding: (Float) -> Unit,
     onCanvasCorner: (Float) -> Unit,
     onAddText: (String) -> Unit,
@@ -314,16 +322,18 @@ fun PhotoStudioScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(vertical = 2.dp),
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
-                    .aspectRatio(project.aspectRatio.ratio.coerceIn(0.5f, 2.2f))
-                    .clip(RoundedCornerShape(20.dp))
+                    .fillMaxWidth()
+                    .aspectRatio(project.aspectRatio.ratio.coerceIn(0.45f, 2.35f))
+                    .clip(RoundedCornerShape(project.canvasCornerDp.coerceAtLeast(0f).dp))
                     .background(canvasBgColor),
                 contentAlignment = Alignment.Center
             ) {
+                val liveBlurDp = (project.canvasBlurAmount.coerceIn(0f, 1f) * 42f).dp
                 when (project.canvasStyle) {
                     CanvasStyle.BLUR -> {
                         if (!project.photoUriString.isNullOrBlank()) {
@@ -331,24 +341,25 @@ fun PhotoStudioScreen(
                                 model = project.photoUriString,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize().blur(26.dp)
+                                modifier = Modifier.fillMaxSize().blur(liveBlurDp)
                             )
                         } else {
                             Image(
                                 painter = painterResource(R.drawable.img_sample_portrait),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize().blur(24.dp)
+                                modifier = Modifier.fillMaxSize().blur(liveBlurDp)
                             )
                         }
                     }
-                    CanvasStyle.GRADIENT -> Box(
-                        modifier = Modifier.fillMaxSize().background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF1F1135), Color(0xFF0A3240), Color(0xFF471C17))
+                    CanvasStyle.GRADIENT -> {
+                        val gradHexes = canvasGradientPalettes.getOrElse(project.canvasGradientIndex) { canvasGradientPalettes.first() }.second
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(
+                                Brush.linearGradient(gradHexes.map { Color(android.graphics.Color.parseColor(it)) })
                             )
                         )
-                    )
+                    }
                     CanvasStyle.SOLID -> Unit
                 }
 
@@ -424,6 +435,37 @@ fun PhotoStudioScreen(
                                 alpha = if (project.bgRemoved || !project.bgReplaceUriString.isNullOrBlank()) 0.90f else 1f
                             }
                     )
+
+                    // Soft Top / Bottom Linear Fade Mask Overlay (WYSIWYG with exported photo)
+                    val fadeColor = remember(project.fadeMaskColorHex) {
+                        runCatching { Color(android.graphics.Color.parseColor(project.fadeMaskColorHex)) }.getOrDefault(Color.Black)
+                    }
+                    if (project.topFadeMask > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight((project.topFadeMask * 0.55f).coerceIn(0.05f, 0.55f))
+                                .align(Alignment.TopCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(fadeColor.copy(alpha = (0.35f + project.topFadeMask * 0.65f).coerceIn(0f, 1f)), Color.Transparent)
+                                    )
+                                )
+                        )
+                    }
+                    if (project.bottomFadeMask > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight((project.bottomFadeMask * 0.55f).coerceIn(0.05f, 0.55f))
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, fadeColor.copy(alpha = (0.35f + project.bottomFadeMask * 0.65f).coerceIn(0f, 1f)))
+                                    )
+                                )
+                        )
+                    }
 
                     // Interactive Doodle & Mosaic Privacy Blur Brush
                     DoodleMosaicStageOverlay(
@@ -645,6 +687,24 @@ fun PhotoStudioScreen(
                             FilterChip(selected = project.maskShape == m, onClick = { onMaskShape(m) }, label = { Text(m.label) })
                         }
                     }
+                    Text("Top & Bottom Soft Fade Mask", style = MaterialTheme.typography.titleSmall)
+                    StudioSliderRow("Top Fade", project.topFadeMask, 0f..1f, "${(project.topFadeMask * 100).toInt()}%", onTopFadeMask)
+                    StudioSliderRow("Bottom Fade", project.bottomFadeMask, 0f..1f, "${(project.bottomFadeMask * 100).toInt()}%", onBottomFadeMask)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Fade Color", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        listOf("#000000", "#FFFFFF", "#0E1A2B", "#2E1437", "#3B1F16").forEach { hex ->
+                            val selected = project.fadeMaskColorHex.equals(hex, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(if (selected) 28.dp else 24.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(android.graphics.Color.parseColor(hex)))
+                                    .border(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.4f), CircleShape)
+                                    .clickable { onFadeMaskColor(hex) }
+                            )
+                        }
+                    }
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Rounded.LayersClear, null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
@@ -686,16 +746,53 @@ fun PhotoStudioScreen(
                         CanvasStyle.entries.forEach { st ->
                             FilterChip(selected = project.canvasStyle == st, onClick = { onCanvasStyle(st) }, label = { Text(st.label) })
                         }
-                        Spacer(Modifier.width(4.dp))
-                        listOf("#0C0C10", "#FFFFFF", "#FF5A3D", "#0E3C47").forEach { hex ->
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(android.graphics.Color.parseColor(hex)))
-                                    .clickable { onCanvasColor(hex) }
-                            )
+                    }
+                    if (project.canvasStyle == CanvasStyle.BLUR) {
+                        StudioSliderRow(
+                            label = "Canvas Blur",
+                            value = project.canvasBlurAmount,
+                            valueRange = 0f..1f,
+                            valueLabel = "${(project.canvasBlurAmount * 100).toInt()}%",
+                            onValueChange = onCanvasBlur
+                        )
+                    } else if (project.canvasStyle == CanvasStyle.GRADIENT) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(canvasGradientPalettes.size) { idx ->
+                                val (name, hexes) = canvasGradientPalettes[idx]
+                                val sel = project.canvasGradientIndex == idx
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(if (sel) 2.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.25f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onCanvasGradient(idx) }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 64.dp, height = 34.dp)
+                                            .background(Brush.linearGradient(hexes.map { Color(android.graphics.Color.parseColor(it)) })),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(name, style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(listOf("#0C0C10", "#FFFFFF", "#262930", "#FF5A3D", "#0E3C47", "#14213D", "#D4AF37", "#4A1D4F")) { hex ->
+                                val sel = project.canvasColorHex.equals(hex, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(if (sel) 30.dp else 26.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(android.graphics.Color.parseColor(hex)))
+                                        .border(if (sel) 2.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.4f), CircleShape)
+                                        .clickable { onCanvasColor(hex) }
+                                )
+                            }
                         }
                     }
                     StudioSliderRow("Zoom", project.videoZoom, 0.35f..4.0f, "${"%.2f".format(project.videoZoom)}×", onZoom)
@@ -703,6 +800,8 @@ fun PhotoStudioScreen(
                     StudioSliderRow("Rotate", canvasDeg, -180f..180f, "${canvasDeg.roundToInt()}°", onRotation)
                     StudioSliderRow("Pan X", project.videoPanX, -1.5f..1.5f, "${(project.videoPanX * 100).toInt()}%", { onPan(it, project.videoPanY) })
                     StudioSliderRow("Pan Y", project.videoPanY, -1.5f..1.5f, "${(project.videoPanY * 100).toInt()}%", { onPan(project.videoPanX, it) })
+                    StudioSliderRow("Top Fade", project.topFadeMask, 0f..1f, "${(project.topFadeMask * 100).toInt()}%", onTopFadeMask)
+                    StudioSliderRow("Bottom Fade", project.bottomFadeMask, 0f..1f, "${(project.bottomFadeMask * 100).toInt()}%", onBottomFadeMask)
                     StudioSliderRow("Frame Padding", project.canvasPaddingDp, 0f..36f, "${project.canvasPaddingDp.toInt()} dp", onCanvasPadding)
                     StudioSliderRow("Corner Radius", project.canvasCornerDp, 0f..36f, "${project.canvasCornerDp.toInt()} dp", onCanvasCorner)
                 }

@@ -81,6 +81,7 @@ import com.example.ui.video.SubtitleSheet
 import com.example.ui.video.VideoEditorScreen
 import com.example.viewmodel.CloudSyncViewModel
 import com.example.viewmodel.StudioViewModel
+import com.example.viewmodel.VideoPlayerSessionViewModel
 
 private data class NavDest(
     val tab: StudioTab,
@@ -116,7 +117,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun VreniqApp(
     studioVm: StudioViewModel = viewModel(),
-    cloudVm: CloudSyncViewModel = viewModel()
+    cloudVm: CloudSyncViewModel = viewModel(),
+    playerSessionVm: VideoPlayerSessionViewModel = viewModel()
 ) {
     val userPrefs by studioVm.userPrefs.collectAsStateWithLifecycle()
     val activeTab by studioVm.activeTab.collectAsStateWithLifecycle()
@@ -146,10 +148,7 @@ private fun VreniqApp(
     var showSlideshowSheet by remember { mutableStateOf(false) }
     var showExportHistorySheet by remember { mutableStateOf(false) }
     var showSubtitleSheet by remember { mutableStateOf(false) }
-    var playerVideoUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var playerVideoQueue by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
-    var playerQueueIndex by remember { mutableStateOf(-1) }
-    var playerReturnTab by remember { mutableStateOf(StudioTab.HOME) }
+    val playerSession by playerSessionVm.session.collectAsStateWithLifecycle()
     var converterInitialVideoUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val pinnedMediaStore = remember { PinnedMediaStore(context) }
@@ -181,7 +180,7 @@ private fun VreniqApp(
     BackHandler(enabled = activeTab != StudioTab.HOME) {
         studioVm.flushCurrentDraftNow()
         val target = if (activeTab == StudioTab.PLAYER || activeTab == StudioTab.AUDIO_PLAYER) {
-            playerReturnTab
+            playerSession.returnTab
         } else {
             StudioTab.HOME
         }
@@ -238,10 +237,9 @@ private fun VreniqApp(
                                         if ((dest.tab == StudioTab.PLAYER || dest.tab == StudioTab.AUDIO_PLAYER) &&
                                             activeTab != dest.tab
                                         ) {
-                                            playerReturnTab = if (
-                                                activeTab != StudioTab.PLAYER &&
-                                                activeTab != StudioTab.AUDIO_PLAYER
-                                            ) activeTab else StudioTab.HOME
+                                            playerSessionVm.setReturnTab(
+                                                if (activeTab != StudioTab.PLAYER && activeTab != StudioTab.AUDIO_PLAYER) activeTab else StudioTab.HOME
+                                            )
                                         }
                                         studioVm.selectTab(dest.tab)
                                     },
@@ -286,10 +284,9 @@ private fun VreniqApp(
                                         if ((dest.tab == StudioTab.PLAYER || dest.tab == StudioTab.AUDIO_PLAYER) &&
                                             activeTab != dest.tab
                                         ) {
-                                            playerReturnTab = if (
-                                                activeTab != StudioTab.PLAYER &&
-                                                activeTab != StudioTab.AUDIO_PLAYER
-                                            ) activeTab else StudioTab.HOME
+                                            playerSessionVm.setReturnTab(
+                                                if (activeTab != StudioTab.PLAYER && activeTab != StudioTab.AUDIO_PLAYER) activeTab else StudioTab.HOME
+                                            )
                                         }
                                         studioVm.selectTab(dest.tab)
                                     },
@@ -330,15 +327,13 @@ private fun VreniqApp(
                                 onOpenCamera = { studioVm.selectTab(StudioTab.CAMERA) },
                                 onOpenMusic = { studioVm.createNewProject(ProjectKind.AUDIO) },
                                 onOpenVideoPlayer = {
-                                    playerVideoUri = null
-                                    playerVideoQueue = emptyList()
-                                    playerQueueIndex = -1
-                                    playerReturnTab = StudioTab.HOME
+                                    playerSessionVm.openBrowser()
+                                    playerSessionVm.setReturnTab(StudioTab.HOME)
                                     studioVm.selectTab(StudioTab.PLAYER)
                                 },
                                 onOpenMediaHub = { studioVm.selectTab(StudioTab.MEDIA_HUB) },
                                 onOpenAudioPlayer = {
-                                    playerReturnTab = StudioTab.HOME
+                                    playerSessionVm.setReturnTab(StudioTab.HOME)
                                     studioVm.selectTab(StudioTab.AUDIO_PLAYER)
                                 },
                                 onOpenConverter = {
@@ -373,10 +368,13 @@ private fun VreniqApp(
                                     )
                                 },
                                 onPlayVideo = { uri, queue, index ->
-                                    playerVideoUri = uri
-                                    playerVideoQueue = queue
-                                    playerQueueIndex = index
-                                    playerReturnTab = StudioTab.MEDIA_HUB
+                                    playerSessionVm.openVideo(
+                                        uri = uri,
+                                        queue = queue,
+                                        queueIndex = index,
+                                        openedFromBrowser = false,
+                                        returnTab = StudioTab.MEDIA_HUB
+                                    )
                                     studioVm.selectTab(StudioTab.PLAYER)
                                 },
                                 onEditVideo = { item ->
@@ -403,10 +401,8 @@ private fun VreniqApp(
                                     studioVm.recordExport(title, uri, mime, mime.substringAfter('/').uppercase())
                                 },
                                 onOpenEmptyPlayer = {
-                                    playerVideoUri = null
-                                    playerVideoQueue = emptyList()
-                                    playerQueueIndex = -1
-                                    playerReturnTab = StudioTab.MEDIA_HUB
+                                    playerSessionVm.openBrowser()
+                                    playerSessionVm.setReturnTab(StudioTab.MEDIA_HUB)
                                     studioVm.selectTab(StudioTab.PLAYER)
                                 }
                             )
@@ -436,6 +432,11 @@ private fun VreniqApp(
                                 onAspectRatio = studioVm::setAspectRatio,
                                 onCanvasStyle = studioVm::setCanvasStyle,
                                 onCanvasColor = studioVm::setCanvasColor,
+                                onCanvasBlur = studioVm::setCanvasBlur,
+                                onCanvasGradient = studioVm::setCanvasGradient,
+                                onTopFadeMask = studioVm::setTopFadeMask,
+                                onBottomFadeMask = studioVm::setBottomFadeMask,
+                                onFadeMaskColor = studioVm::setFadeMaskColor,
                                 onCanvasPadding = studioVm::setCanvasPadding,
                                 onVideoFitMode = studioVm::setVideoFitMode,
                                 onVideoZoom = studioVm::setVideoZoom,
@@ -520,6 +521,11 @@ private fun VreniqApp(
                                 onAspectRatio = studioVm::setAspectRatio,
                                 onCanvasStyle = studioVm::setCanvasStyle,
                                 onCanvasColor = studioVm::setCanvasColor,
+                                onCanvasBlur = studioVm::setCanvasBlur,
+                                onCanvasGradient = studioVm::setCanvasGradient,
+                                onTopFadeMask = studioVm::setTopFadeMask,
+                                onBottomFadeMask = studioVm::setBottomFadeMask,
+                                onFadeMaskColor = studioVm::setFadeMaskColor,
                                 onCanvasPadding = studioVm::setCanvasPadding,
                                 onCanvasCorner = studioVm::setCanvasCorner,
                                 onAddText = { studioVm.addTextOverlay(it) },
@@ -586,22 +592,16 @@ private fun VreniqApp(
                             )
 
                             StudioTab.PLAYER -> ProVideoPlayerScreen(
-                                initialVideoUri = playerVideoUri,
-                                onBack = { studioVm.selectTab(playerReturnTab) },
+                                sessionVm = playerSessionVm,
+                                onBack = { studioVm.selectTab(playerSession.returnTab) },
                                 onOpenMediaHub = { studioVm.selectTab(StudioTab.MEDIA_HUB) },
-                                videoQueue = playerVideoQueue,
-                                currentQueueIndex = playerQueueIndex,
-                                onQueueIndexChange = { newIdx ->
-                                    playerQueueIndex = newIdx
-                                    playerVideoUri = playerVideoQueue.getOrNull(newIdx)
-                                },
                                 onEditInVideoStudio = { uri ->
                                     studioVm.createNewProject(ProjectKind.VIDEO, mediaUri = uri, title = "Edited Video")
                                 }
                             )
 
                             StudioTab.AUDIO_PLAYER -> ProAudioPlayerScreen(
-                                onBack = { studioVm.selectTab(playerReturnTab) },
+                                onBack = { studioVm.selectTab(playerSession.returnTab) },
                                 onSendToMusicMixer = { uri ->
                                     studioVm.createNewProject(ProjectKind.AUDIO)
                                     studioVm.importAudioUri(uri, "Player Track")
@@ -611,14 +611,17 @@ private fun VreniqApp(
                             StudioTab.CONVERTER -> MediaConverterScreen(
                                 initialVideoUri = converterInitialVideoUri,
                                 onPlayConvertedVideo = { uri ->
-                                    playerVideoUri = uri
-                                    playerVideoQueue = listOf(uri)
-                                    playerQueueIndex = 0
-                                    playerReturnTab = StudioTab.MEDIA_HUB
+                                    playerSessionVm.openVideo(
+                                        uri = uri,
+                                        queue = listOf(uri),
+                                        queueIndex = 0,
+                                        openedFromBrowser = false,
+                                        returnTab = StudioTab.MEDIA_HUB
+                                    )
                                     studioVm.selectTab(StudioTab.PLAYER)
                                 },
                                 onOpenAudioPlayer = {
-                                    playerReturnTab = StudioTab.CONVERTER
+                                    playerSessionVm.setReturnTab(StudioTab.CONVERTER)
                                     studioVm.selectTab(StudioTab.AUDIO_PLAYER)
                                 }
                             )
@@ -715,7 +718,13 @@ private fun VreniqApp(
                     onClearAll = studioVm::clearExportHistory,
                     onPlayVideo = { uri ->
                         showExportHistorySheet = false
-                        playerVideoUri = uri
+                        playerSessionVm.openVideo(
+                            uri = uri,
+                            queue = listOf(uri),
+                            queueIndex = 0,
+                            openedFromBrowser = false,
+                            returnTab = StudioTab.HOME
+                        )
                         studioVm.selectTab(StudioTab.PLAYER)
                     }
                 )

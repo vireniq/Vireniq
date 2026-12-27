@@ -68,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -311,9 +312,9 @@ fun DeviceAudioBrowserContent(
     var refreshTick by remember { mutableStateOf(0) }
     var viewMode by remember { mutableStateOf(AudioBrowserView.FOLDERS) }
     var sortOption by remember { mutableStateOf(AudioSortOption.NEWEST) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedFolderId by remember { mutableStateOf<String?>(null) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedFolderId by rememberSaveable { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = selectedFolderId != null) {
         selectedFolderId = null

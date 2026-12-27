@@ -338,6 +338,26 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setCanvasColor(hex: String) = mutate { it.copy(canvasColorHex = hex, canvasStyle = CanvasStyle.SOLID) }
 
+    fun setCanvasBlur(amount: Float) = mutate(recordHistory = false) {
+        it.copy(canvasBlurAmount = amount.coerceIn(0f, 1f), canvasStyle = CanvasStyle.BLUR)
+    }
+
+    fun setCanvasGradient(index: Int) = mutate {
+        it.copy(canvasGradientIndex = index.coerceIn(0, 5), canvasStyle = CanvasStyle.GRADIENT)
+    }
+
+    fun setTopFadeMask(amount: Float) = mutate(recordHistory = false) {
+        it.copy(topFadeMask = amount.coerceIn(0f, 1f))
+    }
+
+    fun setBottomFadeMask(amount: Float) = mutate(recordHistory = false) {
+        it.copy(bottomFadeMask = amount.coerceIn(0f, 1f))
+    }
+
+    fun setFadeMaskColor(hex: String) = mutate {
+        it.copy(fadeMaskColorHex = hex)
+    }
+
     fun setCanvasPadding(dp: Float) = mutate(recordHistory = false) { it.copy(canvasPaddingDp = dp.coerceIn(0f, 36f)) }
 
     fun setCanvasCorner(dp: Float) = mutate(recordHistory = false) { it.copy(canvasCornerDp = dp.coerceIn(0f, 36f)) }
@@ -345,7 +365,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun setVideoFitMode(mode: VideoFitMode) = mutate {
         it.copy(
             videoFitMode = mode,
-            canvasPaddingDp = if (mode == VideoFitMode.STRETCH) 0f else it.canvasPaddingDp
+            canvasPaddingDp = 0f,
+            canvasCornerDp = if (mode == VideoFitMode.FILL || mode == VideoFitMode.STRETCH) 0f else it.canvasCornerDp
         )
     }
 

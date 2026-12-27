@@ -95,6 +95,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -183,22 +185,28 @@ fun ProAudioPlayerScreen(
     ) { granted ->
         hasAudioPerm = granted
     }
-    var activeTab by remember { mutableStateOf(PowerTab.LIBRARY) }
+    val powerTabSaver = remember {
+        Saver<PowerTab, String>(
+            save = { it.name },
+            restore = { runCatching { PowerTab.valueOf(it) }.getOrDefault(PowerTab.LIBRARY) }
+        )
+    }
+    var activeTab by rememberSaveable(stateSaver = powerTabSaver) { mutableStateOf(PowerTab.LIBRARY) }
     val queue = remember { mutableStateListOf<PowerTrack>() }
     var currentIndex by remember { mutableIntStateOf(-1) }
     var isPlaying by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
-    var shuffleEnabled by remember { mutableStateOf(false) }
-    var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_ALL) }
-    var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var shuffleEnabled by rememberSaveable { mutableStateOf(false) }
+    var repeatMode by rememberSaveable { mutableIntStateOf(Player.REPEAT_MODE_ALL) }
+    var playbackSpeed by rememberSaveable { mutableFloatStateOf(1f) }
     var sleepTimerMins by remember { mutableIntStateOf(0) }
     var sleepDeadlineMs by remember { mutableLongStateOf(0L) }
     var currentArt by remember { mutableStateOf<Bitmap?>(null) }
 
     // Poweramp EQ & Tone Controls
-    var eqEnabled by remember { mutableStateOf(true) }
-    var selectedPresetName by remember { mutableStateOf("Bass+") }
+    var eqEnabled by rememberSaveable { mutableStateOf(true) }
+    var selectedPresetName by rememberSaveable { mutableStateOf("Bass+") }
     val bandValues = remember { mutableStateListOf(8f, 7f, 5.5f, 3f, 0f, -1f, 0f, 1.5f, 2f, 2f) }
     var bassKnob by remember { mutableFloatStateOf(0.70f) }      // 0..1
     var trebleKnob by remember { mutableFloatStateOf(0.35f) }    // 0..1
