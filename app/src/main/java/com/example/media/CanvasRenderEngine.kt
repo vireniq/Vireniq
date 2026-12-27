@@ -573,7 +573,42 @@ object CanvasRenderEngine {
                     canvas.drawRect(x, y, x + sz, y + sz * 0.55f, p)
                 }
             }
-            VideoFxPreset.FLASH_BEAT, VideoFxPreset.SHAKE, VideoFxPreset.ZOOM_BEAT, VideoFxPreset.NONE -> Unit
+            VideoFxPreset.RGB_SPLIT -> {
+                p.color = Color.argb((45 * a).toInt(), 255, 0, 90)
+                canvas.drawRect(0f, 0f, w * 0.08f, h.toFloat(), p)
+                p.color = Color.argb((45 * a).toInt(), 0, 235, 255)
+                canvas.drawRect(w * 0.92f, 0f, w.toFloat(), h.toFloat(), p)
+            }
+            VideoFxPreset.TV_NOISE -> {
+                p.color = Color.argb((55 * a).toInt(), 240, 240, 240)
+                for (i in 0 until 150) {
+                    val x = ((i * 53) % 100) / 100f * w
+                    val y = ((i * 31) % 100) / 100f * h
+                    canvas.drawRect(x, y, x + 6f, y + 3f, p)
+                }
+            }
+            VideoFxPreset.FADE_WHITE -> {
+                p.color = Color.argb((120 * a).toInt(), 255, 255, 255)
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+            }
+            VideoFxPreset.FADE_BLACK -> {
+                p.color = Color.argb((130 * a).toInt(), 0, 0, 0)
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+            }
+            VideoFxPreset.PRISM_BLUR -> {
+                p.shader = android.graphics.LinearGradient(
+                    0f, 0f, w.toFloat(), h.toFloat(),
+                    intArrayOf(
+                        Color.argb((55 * a).toInt(), 0, 245, 255),
+                        Color.TRANSPARENT,
+                        Color.argb((55 * a).toInt(), 255, 64, 129)
+                    ),
+                    null,
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+            }
+            else -> Unit
         }
     }
 

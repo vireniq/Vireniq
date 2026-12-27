@@ -71,11 +71,11 @@ fun VreniqTopBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Image(
-                painter = painterResource(id = R.drawable.vreniq_icon_fg),
+                painter = painterResource(id = R.drawable.vreniq_brand_logo),
                 contentDescription = "Vreniq logo",
                 modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(8.dp)),
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp)),
                 contentScale = ContentScale.Crop
             )
             Spacer(modifier = Modifier.width(10.dp))

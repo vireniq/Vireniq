@@ -48,17 +48,38 @@ enum class VideoFitMode(val label: String) {
     STRETCH("Stretch")
 }
 
-enum class TransitionType(val label: String) {
-    NONE("None"),
-    CROSSFADE("Fade"),
-    SLIDE_LEFT("Slide L"),
-    SLIDE_RIGHT("Slide R"),
-    ZOOM_IN("Zoom In"),
-    ZOOM_OUT("Zoom Out"),
-    WHIP("Whip"),
-    FLASH("Flash"),
-    GLITCH("Glitch"),
-    DISSOLVE("Dissolve")
+enum class TransitionType(val label: String, val category: String = "Basic") {
+    NONE("None", "Basic"),
+    DISSOLVE("Dissolve", "Basic"),
+    CROSSFADE("Blend", "Basic"),
+    FADE_BLACK("Fade Black", "Basic"),
+    FADE_WHITE("Fade White", "Basic"),
+    CIRCLE("Circle", "Basic"),
+    SLIDE_RIGHT("Slide R", "Basic"),
+    SLIDE_LEFT("Slide L", "Basic"),
+    SLIDE_DOWN("Slide D", "Basic"),
+    SLIDE_UP("Slide U", "Basic"),
+    WIPE_RIGHT("Wipe R", "Basic"),
+    WIPE_LEFT("Wipe L", "Basic"),
+    WIPE_DOWN("Wipe D", "Basic"),
+    WIPE_UP("Wipe U", "Basic"),
+    ZOOM_IN("Zoom In", "Super"),
+    ZOOM_OUT("Zoom Out", "Super"),
+    WARP("Warp", "Super"),
+    SWING("Swing", "Super"),
+    SPIN("Spin", "Super"),
+    WHIP("Whip Blur", "Super"),
+    FLASH("Flash", "Film"),
+    APERTURE("Aperture", "Film"),
+    GLITCH("Glitch", "Glitch"),
+    RGB_GLITCH("RGB", "Glitch"),
+    STATIC_GLITCH("Static", "Glitch"),
+    FLIP_3D("Flip 3D", "3D"),
+    CUBE_3D("Cube 3D", "3D"),
+    ZOOM_BLUR("Zoom Blur", "Blur"),
+    RADIAL_BLUR("Radial", "Blur"),
+    FOLD("Fold", "Slice"),
+    SLICE("Slice", "Slice")
 }
 
 enum class EqPreset(val label: String, val bassDb: Float, val midDb: Float, val trebleDb: Float) {
@@ -136,6 +157,30 @@ enum class PipBlendMode(val label: String) {
     OVERLAY("Overlay")
 }
 
+enum class ClipAnimationPreset(val label: String, val group: String) {
+    NONE("None", "ALL"),
+    FADE("Fade", "IN_OUT"),
+    ZOOM_IN("Zoom In", "IN_OUT"),
+    ZOOM_OUT("Zoom Out", "IN_OUT"),
+    SHAKE_IN("Shake", "IN_OUT"),
+    RISE("Rise", "IN_OUT"),
+    FALL("Fall", "IN_OUT"),
+    SLIDE_LEFT("Slide L", "IN_OUT"),
+    SLIDE_RIGHT("Slide R", "IN_OUT"),
+    SLIDE_UP("Slide U", "IN_OUT"),
+    SLIDE_DOWN("Slide D", "IN_OUT"),
+    SWING("Swing", "COMBO"),
+    BOUNCE("Bounce", "COMBO"),
+    SPIN("Spin", "COMBO"),
+    ZOOM_SWAY("Zoom Sway", "COMBO"),
+    WHIP_IN("Whip", "COMBO"),
+    PULSE("Pulse", "LOOP"),
+    SWAY("Sway", "LOOP"),
+    WAVY("Wavy", "LOOP"),
+    FLOAT("Float", "LOOP"),
+    SLOW_ROTATE("Rotate", "LOOP")
+}
+
 data class PipOverlayItem(
     val id: String = UUID.randomUUID().toString().take(8),
     val label: String = "PiP",
@@ -147,10 +192,16 @@ data class PipOverlayItem(
     val rotationDeg: Float = 0f,
     val opacity: Float = 1f,
     val maskShape: PipMaskShape = PipMaskShape.ROUNDED,
+    val maskFeather: Float = 0f,
+    val maskCornerRadius: Float = 0.2f,
+    val maskInvert: Boolean = false,
     val borderWidthDp: Float = 2f,
     val borderColorHex: String = "#FFFFFF",
     val blendMode: PipBlendMode = PipBlendMode.NORMAL,
-    val chromaEnabled: Boolean = false
+    val chromaEnabled: Boolean = false,
+    val inAnimation: ClipAnimationPreset = ClipAnimationPreset.NONE,
+    val outAnimation: ClipAnimationPreset = ClipAnimationPreset.NONE,
+    val animDurationMs: Long = 500L
 )
 
 enum class SpeedCurvePreset(val label: String, val points: List<Float>) {
@@ -163,17 +214,45 @@ enum class SpeedCurvePreset(val label: String, val points: List<Float>) {
     FLASH_OUT("Flash Out", listOf(1f, 0.8f, 0.8f, 1.8f, 3.0f))
 }
 
-enum class VideoFxPreset(val label: String) {
-    NONE("None"),
-    GLITCH("Glitch"),
-    VHS("VHS"),
-    FILM_GRAIN("Grain"),
-    LIGHT_LEAK("Light Leak"),
-    SHAKE("Shake"),
-    ZOOM_BEAT("Zoom Beat"),
-    SNOW("Snow"),
-    CONFETTI("Confetti"),
-    FLASH_BEAT("Flash")
+enum class VideoFxPreset(val label: String, val category: String = "Basic") {
+    NONE("Original", "Basic"),
+    // Basic
+    SLOW_ZOOM("Slow Zoom", "Basic"),
+    JUMP_ZOOM("Jump Zoom", "Basic"),
+    ZOOM_OUT("Zoom Out", "Basic"),
+    TREMBLE("Tremble", "Basic"),
+    THRILL("Thrill", "Basic"),
+    // Glitch
+    GLITCH("Glitch", "Glitch"),
+    RGB_SPLIT("RGB", "Glitch"),
+    TV_NOISE("TV Noise", "Glitch"),
+    VHS("VHS", "Glitch"),
+    // Vibrate
+    FLASH_BEAT("Flash", "Vibrate"),
+    STROBE("Strobe", "Vibrate"),
+    FLICKER("Flicker", "Vibrate"),
+    FLIP_FX("Flip", "Vibrate"),
+    // Shake
+    SHAKE("Shake", "Shake"),
+    ZOOM_BEAT("Zoom Beat", "Shake"),
+    BASS_SHAKE("Bass", "Shake"),
+    WHIRL("Whirl", "Shake"),
+    // Twist
+    WARP("Warp", "Twist"),
+    SOUL("Soul", "Twist"),
+    TILT_X("Tilt X", "Twist"),
+    TILT_Y("Tilt Y", "Twist"),
+    // Fade
+    FADE_WHITE("White", "Fade"),
+    FADE_BLACK("Black", "Fade"),
+    MOSAIC_BLUR("Mosaic", "Fade"),
+    BW_POP("B&W", "Fade"),
+    // Atmosphere
+    FILM_GRAIN("Grain", "Atmos"),
+    LIGHT_LEAK("Light Leak", "Atmos"),
+    SNOW("Snow", "Atmos"),
+    CONFETTI("Confetti", "Atmos"),
+    PRISM_BLUR("Prism", "Atmos")
 }
 
 enum class VoiceEffectPreset(
@@ -285,7 +364,11 @@ data class ColorAdjustments(
     val sharpness: Float = 0f,       // 0..1
     val vignette: Float = 0f,        // 0..1
     val denoise: Float = 0f,         // 0..1
-    val grain: Float = 0f            // 0..1
+    val grain: Float = 0f,           // 0..1
+    val fade: Float = 0f,            // 0..1
+    val highlight: Float = 0f,       // -1..1
+    val shadow: Float = 0f,          // -1..1
+    val hue: Float = 0f              // -1..1
 ) {
     fun toFirestoreMap(
         fadeInMs: Long,
@@ -326,7 +409,16 @@ data class TextOverlay(
     val fontSizeSp: Float = 24f,
     val fontStyle: TextFontStyle = TextFontStyle.BOLD,
     val outlineEnabled: Boolean = true,
+    val borderColorHex: String = "#000000",
+    val borderWidthDp: Float = 0f,
     val shadowEnabled: Boolean = true,
+    val shadowColorHex: String = "#000000",
+    val shadowOffsetX: Float = 0f,
+    val shadowOffsetY: Float = 2f,
+    val shadowBlur: Float = 4f,
+    val glowColorHex: String = "#00F5FF",
+    val glowIntensity: Float = 0f,
+    val labelShape: String = "ROUNDED", // "NONE", "SHARP", "ROUNDED", "PILL"
     val posX: Float = 0.5f,          // 0..1 normalized
     val posY: Float = 0.78f,
     val scale: Float = 1f,
@@ -357,6 +449,11 @@ data class VideoClip(
     val flipV: Boolean = false,
     val transitionAfter: TransitionType = TransitionType.CROSSFADE,
     val transitionDurationMs: Long = 500L,
+    val inAnimation: ClipAnimationPreset = ClipAnimationPreset.NONE,
+    val outAnimation: ClipAnimationPreset = ClipAnimationPreset.NONE,
+    val comboAnimation: ClipAnimationPreset = ClipAnimationPreset.NONE,
+    val loopAnimation: ClipAnimationPreset = ClipAnimationPreset.NONE,
+    val animDurationMs: Long = 600L,
     val layerTrack: Int = 0          // 0 = Main Video, 1 = Overlay/PiP
 ) {
     val durationMs: Long get() = ((endMs - startMs).coerceAtLeast(300L) / speed.coerceAtLeast(0.1f)).toLong()
@@ -394,6 +491,7 @@ data class ExportConfig(
     val fps: Int = 30,
     val bitrateMbps: Int = 16,
     val codec: String = "H.264",     // "H.264" or "HEVC"
+    val format: String = "MP4",      // "MP4" or "MOV"
     val imageFormat: String = "JPEG",
     val imageQuality: Int = 92,
     val includeWatermark: Boolean = false,

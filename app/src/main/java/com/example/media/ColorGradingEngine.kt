@@ -18,30 +18,52 @@ import kotlin.math.sqrt
 data class FilterPreset(
     val id: String,
     val name: String,
-    val adjustments: ColorAdjustments
+    val adjustments: ColorAdjustments,
+    val category: String = "Feature"
 )
 
 object ColorGradingEngine {
 
+    val filterCategories: List<String> = listOf(
+        "Feature", "Film", "Moody", "Warm", "Cool", "Bright", "Retro", "Cinema", "Neon", "Mono"
+    )
+
     val presets: List<FilterPreset> = listOf(
-        FilterPreset("normal", "Original", ColorAdjustments()),
-        FilterPreset("crisp_hd", "Crisp HD", ColorAdjustments(contrast = 1.14f, saturation = 1.08f, sharpness = 0.45f, exposure = 0.1f)),
-        FilterPreset("cinema_warm", "Cinema", ColorAdjustments(contrast = 1.18f, saturation = 0.94f, warmth = 0.22f, vignette = 0.24f)),
-        FilterPreset("teal_orange", "Teal & O", ColorAdjustments(contrast = 1.22f, saturation = 1.16f, warmth = 0.16f, tint = -0.14f, vignette = 0.2f)),
-        FilterPreset("golden_hour", "Golden", ColorAdjustments(brightness = 0.05f, contrast = 1.08f, saturation = 1.24f, warmth = 0.38f, exposure = 0.15f)),
-        FilterPreset("vivid_pop", "Vivid", ColorAdjustments(contrast = 1.16f, saturation = 1.42f, sharpness = 0.25f)),
-        FilterPreset("moody_fade", "Moody", ColorAdjustments(brightness = -0.06f, contrast = 0.92f, saturation = 0.72f, warmth = -0.12f, vignette = 0.36f)),
-        FilterPreset("matte_soft", "Matte", ColorAdjustments(brightness = 0.08f, contrast = 0.86f, saturation = 0.85f, warmth = 0.08f)),
-        FilterPreset("noir", "Noir", ColorAdjustments(contrast = 1.38f, saturation = 0f, brightness = -0.04f, vignette = 0.35f)),
-        FilterPreset("bw_clean", "Mono", ColorAdjustments(contrast = 1.12f, saturation = 0f, exposure = 0.1f)),
-        FilterPreset("vintage_film", "Film 98", ColorAdjustments(contrast = 0.96f, saturation = 0.82f, warmth = 0.28f, tint = 0.06f, grain = 0.35f, vignette = 0.28f)),
-        FilterPreset("cyber_neon", "Neon", ColorAdjustments(contrast = 1.28f, saturation = 1.38f, warmth = -0.26f, tint = 0.24f)),
-        FilterPreset("arctic", "Arctic", ColorAdjustments(contrast = 1.06f, saturation = 0.9f, warmth = -0.32f, exposure = 0.18f)),
-        FilterPreset("sunset", "Sunset", ColorAdjustments(contrast = 1.12f, saturation = 1.28f, warmth = 0.42f, tint = 0.14f)),
-        FilterPreset("pastel", "Pastel", ColorAdjustments(brightness = 0.1f, contrast = 0.88f, saturation = 0.92f, tint = 0.12f)),
-        FilterPreset("forest", "Forest", ColorAdjustments(contrast = 1.1f, saturation = 0.95f, warmth = -0.08f, tint = -0.22f)),
-        FilterPreset("espresso", "Espresso", ColorAdjustments(brightness = -0.08f, contrast = 1.16f, saturation = 0.78f, warmth = 0.3f, vignette = 0.3f)),
-        FilterPreset("tokyo", "Tokyo", ColorAdjustments(contrast = 1.2f, saturation = 1.18f, warmth = -0.2f, tint = 0.16f))
+        FilterPreset("normal", "Original", ColorAdjustments(), "Feature"),
+        FilterPreset("crisp_hd", "Crisp HD", ColorAdjustments(contrast = 1.14f, saturation = 1.08f, sharpness = 0.45f, exposure = 0.1f), "Feature"),
+        FilterPreset("teal_orange", "Teal & O", ColorAdjustments(contrast = 1.22f, saturation = 1.16f, warmth = 0.16f, tint = -0.14f, vignette = 0.2f), "Feature"),
+        FilterPreset("cinema_warm", "Cinema 1", ColorAdjustments(contrast = 1.18f, saturation = 0.94f, warmth = 0.22f, vignette = 0.24f), "Cinema"),
+        FilterPreset("cinema_teal", "Cinema 2", ColorAdjustments(contrast = 1.2f, saturation = 0.96f, warmth = -0.18f, tint = -0.08f, shadow = -0.12f, vignette = 0.3f), "Cinema"),
+        FilterPreset("cinema_amber", "Amber", ColorAdjustments(contrast = 1.15f, saturation = 1.1f, warmth = 0.35f, highlight = 0.1f, fade = 0.12f), "Cinema"),
+        FilterPreset("golden_hour", "Golden", ColorAdjustments(brightness = 0.05f, contrast = 1.08f, saturation = 1.24f, warmth = 0.38f, exposure = 0.15f), "Warm"),
+        FilterPreset("sunset", "Sunset", ColorAdjustments(contrast = 1.12f, saturation = 1.28f, warmth = 0.42f, tint = 0.14f), "Warm"),
+        FilterPreset("latte", "Latte", ColorAdjustments(brightness = 0.06f, contrast = 0.94f, saturation = 0.86f, warmth = 0.26f, fade = 0.18f), "Warm"),
+        FilterPreset("foodie", "Foodie", ColorAdjustments(contrast = 1.16f, saturation = 1.32f, warmth = 0.22f, sharpness = 0.35f), "Warm"),
+        FilterPreset("vivid_pop", "Vivid", ColorAdjustments(contrast = 1.16f, saturation = 1.42f, sharpness = 0.25f), "Bright"),
+        FilterPreset("clear_day", "Clear", ColorAdjustments(brightness = 0.07f, contrast = 1.1f, saturation = 1.14f, highlight = 0.18f, sharpness = 0.2f), "Bright"),
+        FilterPreset("cream", "Cream", ColorAdjustments(brightness = 0.1f, contrast = 0.9f, saturation = 0.88f, warmth = 0.14f, fade = 0.15f), "Bright"),
+        FilterPreset("pastel", "Pastel", ColorAdjustments(brightness = 0.1f, contrast = 0.88f, saturation = 0.92f, tint = 0.12f), "Bright"),
+        FilterPreset("dreamy", "Dreamy", ColorAdjustments(brightness = 0.09f, contrast = 0.86f, saturation = 1.05f, warmth = 0.12f, tint = 0.18f, fade = 0.28f), "Bright"),
+        FilterPreset("moody_fade", "Moody 1", ColorAdjustments(brightness = -0.06f, contrast = 0.92f, saturation = 0.72f, warmth = -0.12f, vignette = 0.36f, fade = 0.22f), "Moody"),
+        FilterPreset("matte_soft", "Matte", ColorAdjustments(brightness = 0.08f, contrast = 0.86f, saturation = 0.85f, warmth = 0.08f, fade = 0.32f), "Moody"),
+        FilterPreset("espresso", "Espresso", ColorAdjustments(brightness = -0.08f, contrast = 1.16f, saturation = 0.78f, warmth = 0.3f, vignette = 0.3f), "Moody"),
+        FilterPreset("cocoa", "Cocoa", ColorAdjustments(brightness = -0.05f, contrast = 1.05f, saturation = 0.76f, warmth = 0.24f, fade = 0.18f), "Moody"),
+        FilterPreset("vintage_film", "Film 98", ColorAdjustments(contrast = 0.96f, saturation = 0.82f, warmth = 0.28f, tint = 0.06f, grain = 0.35f, vignette = 0.28f, fade = 0.2f), "Film"),
+        FilterPreset("kodak_gold", "Kodak", ColorAdjustments(contrast = 1.08f, saturation = 1.14f, warmth = 0.24f, grain = 0.22f, shadow = 0.08f), "Film"),
+        FilterPreset("film_04", "Portra", ColorAdjustments(brightness = 0.05f, contrast = 0.94f, saturation = 0.96f, warmth = 0.16f, tint = 0.08f, fade = 0.14f), "Film"),
+        FilterPreset("retro_barn", "Barn", ColorAdjustments(contrast = 1.04f, saturation = 0.78f, warmth = 0.34f, vignette = 0.32f, grain = 0.3f), "Retro"),
+        FilterPreset("festive", "Festive", ColorAdjustments(contrast = 1.18f, saturation = 1.32f, warmth = 0.3f, tint = 0.06f), "Retro"),
+        FilterPreset("arctic", "Arctic", ColorAdjustments(contrast = 1.06f, saturation = 0.9f, warmth = -0.32f, exposure = 0.18f), "Cool"),
+        FilterPreset("jade", "Jade", ColorAdjustments(contrast = 1.08f, saturation = 0.96f, warmth = -0.18f, tint = -0.2f), "Cool"),
+        FilterPreset("mint", "Mint", ColorAdjustments(brightness = 0.06f, contrast = 0.98f, saturation = 0.94f, warmth = -0.22f, tint = -0.14f), "Cool"),
+        FilterPreset("moss", "Moss", ColorAdjustments(contrast = 1.12f, saturation = 0.88f, warmth = -0.1f, tint = -0.24f), "Cool"),
+        FilterPreset("forest", "Forest", ColorAdjustments(contrast = 1.1f, saturation = 0.95f, warmth = -0.08f, tint = -0.22f), "Cool"),
+        FilterPreset("cyber_neon", "Neon 1", ColorAdjustments(contrast = 1.28f, saturation = 1.38f, warmth = -0.26f, tint = 0.24f), "Neon"),
+        FilterPreset("tokyo", "Tokyo", ColorAdjustments(contrast = 1.2f, saturation = 1.18f, warmth = -0.2f, tint = 0.16f, hue = 0.12f), "Neon"),
+        FilterPreset("duo_aura", "Aura", ColorAdjustments(contrast = 1.24f, saturation = 1.3f, warmth = 0.18f, tint = 0.32f, hue = -0.18f), "Neon"),
+        FilterPreset("noir", "Noir", ColorAdjustments(contrast = 1.38f, saturation = 0f, brightness = -0.04f, vignette = 0.35f), "Mono"),
+        FilterPreset("bw_clean", "Mono", ColorAdjustments(contrast = 1.12f, saturation = 0f, exposure = 0.1f), "Mono"),
+        FilterPreset("bw_fade", "Lunar", ColorAdjustments(contrast = 0.95f, saturation = 0f, fade = 0.3f, grain = 0.25f), "Mono")
     )
 
     fun presetById(id: String): FilterPreset =
@@ -60,21 +82,46 @@ object ColorGradingEngine {
             sharpness = maxOf(f.sharpness * s, manual.sharpness).coerceIn(0f, 1f),
             vignette = (f.vignette * s + manual.vignette).coerceIn(0f, 1f),
             denoise = maxOf(f.denoise * s, manual.denoise).coerceIn(0f, 1f),
-            grain = (f.grain * s + manual.grain).coerceIn(0f, 1f)
+            grain = (f.grain * s + manual.grain).coerceIn(0f, 1f),
+            fade = (f.fade * s + manual.fade).coerceIn(0f, 1f),
+            highlight = (f.highlight * s + manual.highlight).coerceIn(-1f, 1f),
+            shadow = (f.shadow * s + manual.shadow).coerceIn(-1f, 1f),
+            hue = (f.hue * s + manual.hue).coerceIn(-1f, 1f)
         )
     }
 
     fun buildAndroidColorMatrix(adj: ColorAdjustments): ColorMatrix {
         val result = ColorMatrix()
 
+        // Hue rotation (-1..1 => -180..180 deg subtle shift scaled to -45..45 deg for natural video grading)
+        if (abs(adj.hue) > 0.005f) {
+            val angle = adj.hue * 45.0 * Math.PI / 180.0
+            val cosA = kotlin.math.cos(angle).toFloat()
+            val sinA = kotlin.math.sin(angle).toFloat()
+            val lumR = 0.213f
+            val lumG = 0.715f
+            val lumB = 0.072f
+            val hueMat = ColorMatrix(
+                floatArrayOf(
+                    lumR + cosA * (1 - lumR) + sinA * (-lumR), lumG + cosA * (-lumG) + sinA * (-lumG), lumB + cosA * (-lumB) + sinA * (1 - lumB), 0f, 0f,
+                    lumR + cosA * (-lumR) + sinA * 0.143f, lumG + cosA * (1 - lumG) + sinA * 0.140f, lumB + cosA * (-lumB) + sinA * (-0.283f), 0f, 0f,
+                    lumR + cosA * (-lumR) + sinA * (-(1 - lumR)), lumG + cosA * (-lumG) + sinA * lumG, lumB + cosA * (1 - lumB) + sinA * lumB, 0f, 0f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            result.postConcat(hueMat)
+        }
+
         // Saturation
         val sat = ColorMatrix().apply { setSaturation(adj.saturation.coerceIn(0f, 2.5f)) }
         result.postConcat(sat)
 
-        // Contrast + Exposure + Brightness
-        val evGain = 2.0.pow(adj.exposure.toDouble()).toFloat()
-        val c = adj.contrast.coerceIn(0.1f, 2.5f) * evGain
-        val translate = (0.5f * (1f - adj.contrast) + adj.brightness * 0.5f) * 255f
+        // Contrast + Exposure + Brightness + Highlights/Shadows + Matte Fade
+        val evGain = 2.0.pow((adj.exposure + adj.highlight * 0.25f).toDouble()).toFloat()
+        val fadeLift = adj.fade.coerceIn(0f, 1f) * 42f
+        val shadowLift = adj.shadow * 28f
+        val c = adj.contrast.coerceIn(0.1f, 2.5f) * evGain * (1f - adj.fade.coerceIn(0f, 1f) * 0.25f)
+        val translate = (0.5f * (1f - adj.contrast) + adj.brightness * 0.5f) * 255f + fadeLift + shadowLift
         val contrastMat = ColorMatrix(
             floatArrayOf(
                 c, 0f, 0f, 0f, translate,

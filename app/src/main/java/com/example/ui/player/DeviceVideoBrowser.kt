@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -43,15 +44,23 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.ViewList
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -90,9 +99,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.VideoHistoryState
+import com.example.data.VideoPlayerSettings
 import com.example.data.VideoResumeMode
 import com.example.data.VideoWatchRecord
-import com.example.ui.components.formatTimecode
+import com.example.ui.components.formatPlayerTimecode
 import com.example.ui.theme.MonoTimecodeStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -158,6 +168,7 @@ suspend fun loadDeviceVideos(context: Context): List<DeviceVideoEntry> = withCon
     val projection = arrayOf(
         MediaStore.Video.Media._ID,
         MediaStore.Video.Media.DISPLAY_NAME,
+        MediaStore.Video.Media.TITLE,
         MediaStore.Video.Media.BUCKET_ID,
         MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
         MediaStore.Video.Media.DURATION,
@@ -176,6 +187,7 @@ suspend fun loadDeviceVideos(context: Context): List<DeviceVideoEntry> = withCon
         )?.use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
             val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+            val titleCol = cursor.getColumnIndex(MediaStore.Video.Media.TITLE)
             val bucketIdCol = cursor.getColumnIndex(MediaStore.Video.Media.BUCKET_ID)
             val bucketNameCol = cursor.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
             val durCol = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
@@ -187,7 +199,12 @@ suspend fun loadDeviceVideos(context: Context): List<DeviceVideoEntry> = withCon
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
                 val uri = ContentUris.withAppendedId(collection, id)
-                val name = cursor.getString(nameCol)?.takeIf { it.isNotBlank() } ?: "Video_$id"
+                val dispName = cursor.getString(nameCol)?.trim()
+                val rawTitle = if (titleCol >= 0) cursor.getString(titleCol)?.trim() else null
+                val name = dispName?.takeIf { it.isNotBlank() && !it.all(Char::isDigit) }
+                    ?: rawTitle?.takeIf { it.isNotBlank() && !it.all(Char::isDigit) }
+                    ?: dispName?.takeIf { it.isNotBlank() }
+                    ?: "Video_$id"
                 val folderName = if (bucketNameCol >= 0) {
                     cursor.getString(bucketNameCol)?.takeIf { it.isNotBlank() } ?: "Internal Storage"
                 } else "Videos"
@@ -225,6 +242,9 @@ private fun VideoThumbnailBox(
     video: DeviceVideoEntry,
     watchRecord: VideoWatchRecord?,
     isLastPlayed: Boolean,
+    accent: Color = Color(0xFF00C2FF),
+    showNewBadge: Boolean = true,
+    newBadgeDays: Int = 3,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -279,7 +299,7 @@ private fun VideoThumbnailBox(
             Icon(
                 imageVector = Icons.Rounded.PlayArrow,
                 contentDescription = null,
-                tint = Color(0xFF00C2FF).copy(alpha = 0.7f),
+                tint = accent.copy(alpha = 0.7f),
                 modifier = Modifier.size(26.dp)
             )
         }
@@ -288,7 +308,7 @@ private fun VideoThumbnailBox(
         if (isLastPlayed) {
             Surface(
                 shape = CircleShape,
-                color = Color(0xFF00C2FF),
+                color = accent,
                 shadowElevation = 4.dp,
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -305,18 +325,43 @@ private fun VideoThumbnailBox(
             }
         }
 
+        val isNewVideo = remember(video.dateModifiedSec, showNewBadge, newBadgeDays) {
+            if (!showNewBadge) return@remember false
+            val nowSec = System.currentTimeMillis() / 1000L
+            video.dateModifiedSec > 0L && (nowSec - video.dateModifiedSec) in 0L..(newBadgeDays.toLong() * 24L * 3600L)
+        }
+        if (isNewVideo && !isLastPlayed) {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = Color(0xFFFF3D6E),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp)
+            ) {
+                Text(
+                    text = "NEW",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+            }
+        }
+
         if (video.durationMs > 0L) {
             Surface(
                 shape = RoundedCornerShape(4.dp),
-                color = Color.Black.copy(alpha = 0.74f),
+                color = Color.Black.copy(alpha = 0.78f),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(start = 4.dp, end = 4.dp, bottom = if (progress > 0.01f) 7.dp else 4.dp)
             ) {
                 Text(
-                    text = formatTimecode(video.durationMs),
+                    text = formatPlayerTimecode(video.durationMs),
                     style = MonoTimecodeStyle,
                     color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                 )
             }
@@ -335,7 +380,7 @@ private fun VideoThumbnailBox(
                     modifier = Modifier
                         .fillMaxWidth(progress.coerceIn(0.02f, 1f))
                         .fillMaxHeight()
-                        .background(if (watchRecord?.completed == true) Color(0xFF4ADE80) else Color(0xFF00C2FF))
+                        .background(if (watchRecord?.completed == true) Color(0xFF4ADE80) else accent)
                 )
             }
         }
@@ -363,16 +408,23 @@ fun DeviceVideoBrowserScreen(
     onDecoderChange: (PlayerDecoderMode) -> Unit,
     onResizeChange: (PlayerResizeMode) -> Unit,
     onPlayVideo: (Uri, List<Uri>, Int, String, String) -> Unit,
+    onPlayVideoFromStart: (Uri, List<Uri>, Int, String, String) -> Unit = onPlayVideo,
+    onEditInVideoStudio: (Uri) -> Unit = {},
+    onRemoveFromHistory: (String) -> Unit = {},
+    settings: VideoPlayerSettings = VideoPlayerSettings(),
+    onOpenSettings: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val accent = settings.accent.color
     var videos by remember { mutableStateOf<List<DeviceVideoEntry>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var infoTargetVideo by remember { mutableStateOf<DeviceVideoEntry?>(null) }
 
     BackHandler(enabled = selectedFolderId != null || searchOpen) {
         if (searchOpen) {
@@ -393,10 +445,12 @@ fun DeviceVideoBrowserScreen(
         isLoading = false
     }
 
-    val filteredVideos = remember(videos, searchQuery, sortOption) {
+    val filteredVideos = remember(videos, searchQuery, sortOption, settings.showHiddenFiles) {
         val q = searchQuery.trim().lowercase(Locale.US)
-        val base = if (q.isEmpty()) videos else videos.filter {
-            it.title.lowercase(Locale.US).contains(q) || it.folderName.lowercase(Locale.US).contains(q)
+        val base = videos.filter { vid ->
+            val visible = settings.showHiddenFiles || (!vid.title.startsWith(".") && !vid.folderName.startsWith("."))
+            val matches = q.isEmpty() || vid.title.lowercase(Locale.US).contains(q) || vid.folderName.lowercase(Locale.US).contains(q)
+            visible && matches
         }
         sortVideos(base, sortOption)
     }
@@ -507,7 +561,7 @@ fun DeviceVideoBrowserScreen(
                     }
                 }
                 IconButton(
-                    onClick = { showSettingsSheet = true },
+                    onClick = onOpenSettings,
                     modifier = Modifier.testTag("mx_browser_settings_btn")
                 ) {
                     Icon(Icons.Rounded.Settings, "Player settings", tint = Color.White)
@@ -647,7 +701,7 @@ fun DeviceVideoBrowserScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.Sort, null, tint = Color(0xFF00C2FF), modifier = Modifier.size(15.dp))
+                                Icon(Icons.AutoMirrored.Rounded.Sort, null, tint = accent, modifier = Modifier.size(15.dp))
                                 Text(sortOption.label, style = MaterialTheme.typography.labelSmall, color = Color.White)
                             }
                         }
@@ -655,9 +709,10 @@ fun DeviceVideoBrowserScreen(
                 }
 
                 // MX Player-style "Last Played / Continue Watching" Quick Card on root
-                if (activeFolder == null && searchQuery.isBlank() && lastPlayedRecord != null) {
+                if (activeFolder == null && searchQuery.isBlank() && lastPlayedRecord != null && settings.showLastPlayedBadge) {
                     LastPlayedQuickCard(
                         record = lastPlayedRecord,
+                        accent = accent,
                         onClick = ::playLastPlayed,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                     )
@@ -666,7 +721,7 @@ fun DeviceVideoBrowserScreen(
                 if (isLoading) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CircularProgressIndicator(color = Color(0xFF00C2FF))
+                            CircularProgressIndicator(color = accent)
                             Text("Scanning device videos…", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -683,10 +738,16 @@ fun DeviceVideoBrowserScreen(
                             VideoListRow(
                                 video = video,
                                 watchRecord = rec,
-                                isLastPlayed = video.uri.toString() == lastPlayedUri
-                            ) {
-                                onPlayVideo(video.uri, queueUris, idx, video.title, video.folderName)
-                            }
+                                isLastPlayed = settings.showLastPlayedBadge && video.uri.toString() == lastPlayedUri,
+                                accent = accent,
+                                showNewBadge = settings.showNewBadge,
+                                newBadgeDays = settings.newBadgeDays,
+                                onPlay = { onPlayVideo(video.uri, queueUris, idx, video.title, video.folderName) },
+                                onStartOver = { onPlayVideoFromStart(video.uri, queueUris, idx, video.title, video.folderName) },
+                                onEdit = { onEditInVideoStudio(video.uri) },
+                                onRemoveHistory = { onRemoveFromHistory(video.uri.toString()) },
+                                onShowInfo = { infoTargetVideo = video }
+                            )
                         }
                     }
                 } else if (filteredVideos.isEmpty()) {
@@ -698,26 +759,80 @@ fun DeviceVideoBrowserScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = Color.White
                             )
-                            OutlinedButton(onClick = onOpenFilesPicker, border = BorderStroke(1.dp, Color(0xFF00C2FF))) {
-                                Icon(Icons.Rounded.FolderOpen, null, tint = Color(0xFF00C2FF), modifier = Modifier.size(18.dp))
+                            OutlinedButton(onClick = onOpenFilesPicker, border = BorderStroke(1.dp, accent)) {
+                                Icon(Icons.Rounded.FolderOpen, null, tint = accent, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Browse Files / MKV", color = Color.White)
                             }
                         }
                     }
                 } else if (browserView == VideoBrowserView.FOLDERS) {
+                    val recentHistoryPairs = remember(historyState.records, videos) {
+                        val videoByUri = videos.associateBy { it.uri.toString() }
+                        historyState.records.values
+                            .sortedByDescending { it.lastPlayedAtMs }
+                            .take(10)
+                            .mapNotNull { rec ->
+                                videoByUri[rec.uriString]?.let { it to rec }
+                            }
+                    }
                     LazyColumn(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 92.dp),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 92.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        if (settings.showLocalHistory && searchQuery.isBlank() && recentHistoryPairs.isNotEmpty()) {
+                            item(key = "local_history_strip") {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.History, null, tint = accent, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            "Local History",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White
+                                        )
+                                    }
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        items(recentHistoryPairs, key = { it.first.id }) { (vid, rec) ->
+                                            LocalHistoryMiniCard(
+                                                video = vid,
+                                                record = rec,
+                                                isLastPlayed = settings.showLastPlayedBadge && vid.uri.toString() == lastPlayedUri,
+                                                onClick = {
+                                                    val sameFolder = videos.filter { it.folderId == vid.folderId }
+                                                    val queue = sortVideos(sameFolder, sortOption)
+                                                    val idx = queue.indexOfFirst { it.id == vid.id }.coerceAtLeast(0)
+                                                    onPlayVideo(vid.uri, queue.map { it.uri }, idx, vid.title, vid.folderName)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        val nowSec = System.currentTimeMillis() / 1000L
+                        val newWindowSec = settings.newBadgeDays.coerceAtLeast(1) * 86_400L
                         items(folders, key = { it.folderId }) { folder ->
-                            val hasLastPlayed = lastPlayedUri != null && folder.videos.any { it.uri.toString() == lastPlayedUri }
+                            val hasLastPlayed = settings.showLastPlayedBadge && lastPlayedUri != null && folder.videos.any { it.uri.toString() == lastPlayedUri }
                             val inProgressCount = folder.videos.count { historyState.resumableRecordFor(it.uri) != null }
+                            val newCount = if (settings.showNewBadge) {
+                                folder.videos.count { v -> v.dateModifiedSec > 0L && (nowSec - v.dateModifiedSec) in 0L..newWindowSec }
+                            } else 0
                             FolderRow(
                                 folder = folder,
                                 hasLastPlayed = hasLastPlayed,
-                                inProgressCount = inProgressCount
+                                inProgressCount = inProgressCount,
+                                newCount = newCount,
+                                accent = accent
                             ) {
                                 onSelectedFolderChange(folder.folderId)
                             }
@@ -736,11 +851,17 @@ fun DeviceVideoBrowserScreen(
                             VideoListRow(
                                 video = video,
                                 watchRecord = rec,
-                                isLastPlayed = video.uri.toString() == lastPlayedUri,
-                                showFolderTag = true
-                            ) {
-                                onPlayVideo(video.uri, allUris, idx, video.title, video.folderName)
-                            }
+                                isLastPlayed = settings.showLastPlayedBadge && video.uri.toString() == lastPlayedUri,
+                                accent = accent,
+                                showNewBadge = settings.showNewBadge,
+                                newBadgeDays = settings.newBadgeDays,
+                                showFolderTag = true,
+                                onPlay = { onPlayVideo(video.uri, allUris, idx, video.title, video.folderName) },
+                                onStartOver = { onPlayVideoFromStart(video.uri, allUris, idx, video.title, video.folderName) },
+                                onEdit = { onEditInVideoStudio(video.uri) },
+                                onRemoveHistory = { onRemoveFromHistory(video.uri.toString()) },
+                                onShowInfo = { infoTargetVideo = video }
+                            )
                         }
                     }
                 }
@@ -748,10 +869,10 @@ fun DeviceVideoBrowserScreen(
         }
 
         // MX Player-style Floating Resume / Last Played Button
-        if (lastPlayedRecord != null) {
+        if (settings.showFloatingPlayBtn && lastPlayedRecord != null) {
             ExtendedFloatingActionButton(
                 onClick = ::playLastPlayed,
-                containerColor = Color(0xFF00C2FF),
+                containerColor = accent,
                 contentColor = Color.Black,
                 shape = RoundedCornerShape(18.dp),
                 icon = {
@@ -879,18 +1000,40 @@ fun DeviceVideoBrowserScreen(
             }
         }
     }
+
+    infoTargetVideo?.let { v ->
+        AlertDialog(
+            onDismissRequest = { infoTargetVideo = null },
+            title = { Text("Video Info", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(v.title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                    Text("Folder: ${v.folderName}", style = MaterialTheme.typography.bodySmall)
+                    Text("Duration: ${formatPlayerTimecode(v.durationMs)}", style = MaterialTheme.typography.bodySmall)
+                    Text("Size: ${formatFileSize(v.sizeBytes)}", style = MaterialTheme.typography.bodySmall)
+                    if (v.width > 0 && v.height > 0) {
+                        Text("Resolution: ${v.width} × ${v.height}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { infoTargetVideo = null }) { Text("Close") }
+            }
+        )
+    }
 }
 
 @Composable
 private fun LastPlayedQuickCard(
     record: VideoWatchRecord,
+    accent: Color = Color(0xFF00C2FF),
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = Color(0xFF10212D),
-        border = BorderStroke(1.dp, Color(0xFF00C2FF).copy(alpha = 0.55f)),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
@@ -905,7 +1048,7 @@ private fun LastPlayedQuickCard(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = Color(0xFF00C2FF),
+                    color = accent,
                     modifier = Modifier.size(42.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -922,12 +1065,12 @@ private fun LastPlayedQuickCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Rounded.History, null, tint = Color(0xFF00E5FF), modifier = Modifier.size(14.dp))
+                        Icon(Icons.Rounded.History, null, tint = accent, modifier = Modifier.size(14.dp))
                         Text(
                             text = if (record.isResumable) "CONTINUE WATCHING" else "LAST PLAYED",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF00E5FF)
+                            color = accent
                         )
                     }
                     Text(
@@ -940,8 +1083,8 @@ private fun LastPlayedQuickCard(
                     val meta = when {
                         record.completed -> "Watched • Tap to play again"
                         record.isResumable && record.durationMs > 0L ->
-                            "${formatTimecode(record.positionMs)} / ${formatTimecode(record.durationMs)} • ${formatTimecode(record.remainingMs)} left"
-                        record.isResumable -> "Left off at ${formatTimecode(record.positionMs)}"
+                            "${formatPlayerTimecode(record.positionMs)} / ${formatPlayerTimecode(record.durationMs)} • ${formatPlayerTimecode(record.remainingMs)} left"
+                        record.isResumable -> "Left off at ${formatPlayerTimecode(record.positionMs)}"
                         else -> "Tap to play"
                     }
                     Text(
@@ -964,7 +1107,7 @@ private fun LastPlayedQuickCard(
                         modifier = Modifier
                             .fillMaxWidth(record.progressFraction.coerceIn(0.02f, 1f))
                             .fillMaxHeight()
-                            .background(if (record.completed) Color(0xFF4ADE80) else Color(0xFF00C2FF))
+                            .background(if (record.completed) Color(0xFF4ADE80) else accent)
                     )
                 }
             }
@@ -977,6 +1120,8 @@ private fun FolderRow(
     folder: DeviceVideoFolder,
     hasLastPlayed: Boolean,
     inProgressCount: Int,
+    newCount: Int = 0,
+    accent: Color = Color(0xFF00C2FF),
     onClick: () -> Unit
 ) {
     Surface(
@@ -984,7 +1129,7 @@ private fun FolderRow(
         color = if (hasLastPlayed) Color(0xFF13222E) else Color(0xFF141922),
         border = BorderStroke(
             if (hasLastPlayed) 1.2.dp else 1.dp,
-            if (hasLastPlayed) Color(0xFF00C2FF).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.06f)
+            if (hasLastPlayed) accent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.06f)
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -996,30 +1141,53 @@ private fun FolderRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(58.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF00C2FF).copy(alpha = if (hasLastPlayed) 0.24f else 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Folder,
-                    contentDescription = null,
-                    tint = Color(0xFF00C2FF),
-                    modifier = Modifier.size(32.dp)
-                )
-                if (hasLastPlayed) {
+            Box(modifier = Modifier.size(62.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .align(Alignment.Center)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accent.copy(alpha = if (hasLastPlayed) 0.24f else 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Folder,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    if (hasLastPlayed) {
+                        Surface(
+                            shape = CircleShape,
+                            color = accent,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(3.dp)
+                                .size(18.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(13.dp))
+                            }
+                        }
+                    }
+                }
+                // MX Player-style coral/pink circular NEW count badge on folder corner (00:00)
+                if (newCount > 0) {
                     Surface(
                         shape = CircleShape,
-                        color = Color(0xFF00C2FF),
+                        color = Color(0xFFFF4D6D),
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(4.dp)
-                            .size(18.dp)
+                            .align(Alignment.TopStart)
+                            .size(20.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = if (newCount > 99) "99+" else newCount.toString(),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -1040,7 +1208,7 @@ private fun FolderRow(
                     if (hasLastPlayed) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = Color(0xFF00C2FF)
+                            color = accent
                         ) {
                             Text(
                                 text = "LAST",
@@ -1064,27 +1232,68 @@ private fun FolderRow(
 }
 
 @Composable
+private fun LocalHistoryMiniCard(
+    video: DeviceVideoEntry,
+    record: VideoWatchRecord,
+    isLastPlayed: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(126.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        VideoThumbnailBox(
+            video = video,
+            watchRecord = record,
+            isLastPlayed = isLastPlayed,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(72.dp)
+        )
+        Text(
+            text = video.title,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isLastPlayed) Color(0xFF9AEFFF) else Color.White.copy(alpha = 0.88f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun VideoListRow(
     video: DeviceVideoEntry,
     watchRecord: VideoWatchRecord?,
     isLastPlayed: Boolean,
+    accent: Color = Color(0xFF00C2FF),
+    showNewBadge: Boolean = true,
+    newBadgeDays: Int = 3,
     showFolderTag: Boolean = false,
-    onClick: () -> Unit
+    onPlay: () -> Unit,
+    onStartOver: () -> Unit = onPlay,
+    onEdit: () -> Unit = {},
+    onRemoveHistory: () -> Unit = {},
+    onShowInfo: () -> Unit = {}
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (isLastPlayed) Color(0xFF13222E) else Color(0xFF141922),
         border = BorderStroke(
             if (isLastPlayed) 1.2.dp else 1.dp,
-            if (isLastPlayed) Color(0xFF00C2FF).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.06f)
+            if (isLastPlayed) accent.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.06f)
         ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clickable(onClick = onPlay)
     ) {
         Row(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1092,6 +1301,9 @@ private fun VideoListRow(
                 video = video,
                 watchRecord = watchRecord,
                 isLastPlayed = isLastPlayed,
+                accent = accent,
+                showNewBadge = showNewBadge,
+                newBadgeDays = newBadgeDays,
                 modifier = Modifier
                     .width(108.dp)
                     .height(64.dp)
@@ -1100,7 +1312,7 @@ private fun VideoListRow(
                 Text(
                     text = video.title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = if (isLastPlayed) Color(0xFF9AEFFF) else Color.White,
+                    color = if (isLastPlayed) accent else Color.White,
                     fontWeight = if (isLastPlayed) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -1123,12 +1335,12 @@ private fun VideoListRow(
                         }
                         Surface(
                             shape = RoundedCornerShape(4.dp),
-                            color = Color(0xFF00C2FF).copy(alpha = 0.16f)
+                            color = accent.copy(alpha = 0.16f)
                         ) {
                             Text(
                                 text = res,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF00C2FF),
+                                color = accent,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                             )
                         }
@@ -1136,7 +1348,7 @@ private fun VideoListRow(
                     if (isLastPlayed) {
                         Surface(
                             shape = RoundedCornerShape(4.dp),
-                            color = Color(0xFF00C2FF)
+                            color = accent
                         ) {
                             Text(
                                 text = "LAST",
@@ -1160,7 +1372,7 @@ private fun VideoListRow(
                 if (watchRecord != null) {
                     val statusLabel = when {
                         watchRecord.completed -> "Watched"
-                        watchRecord.isResumable -> "Paused at ${formatTimecode(watchRecord.positionMs)}"
+                        watchRecord.isResumable -> "Paused at ${formatPlayerTimecode(watchRecord.positionMs)}"
                         else -> null
                     }
                     if (statusLabel != null) {
@@ -1170,6 +1382,67 @@ private fun VideoListRow(
                             color = if (watchRecord.completed) Color(0xFF4ADE80) else Color(0xFF00E5FF)
                         )
                     }
+                }
+            }
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("mx_video_menu_${video.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "More options for ${video.title}",
+                        tint = Color.White.copy(alpha = 0.65f)
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (watchRecord?.isResumable == true) "Resume" else "Play") },
+                        leadingIcon = { Icon(Icons.Rounded.PlayArrow, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onPlay()
+                        }
+                    )
+                    if (watchRecord != null) {
+                        DropdownMenuItem(
+                            text = { Text("Start Over") },
+                            leadingIcon = { Icon(Icons.Rounded.Replay, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onStartOver()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Edit in Video Studio") },
+                        leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onEdit()
+                        }
+                    )
+                    if (watchRecord != null) {
+                        DropdownMenuItem(
+                            text = { Text("Remove from History") },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onRemoveHistory()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Video Info") },
+                        leadingIcon = { Icon(Icons.Rounded.Info, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onShowInfo()
+                        }
+                    )
                 }
             }
         }

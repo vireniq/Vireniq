@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left stroke of Vreniq V -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M29,34 L38,34 L53,66 L48.5,73 L29,34 Z" />
+    <!-- Right stroke of Vreniq V -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M79,34 L70,34 L55,66 L59.5,73 L79,34 Z" />
+    <!-- Centered inner play-aperture triangle -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M49.5,39.5 L63.5,47.5 L49.5,55.5 Z" />
+</vector>

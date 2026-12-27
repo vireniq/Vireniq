@@ -296,7 +296,15 @@ fun AnimatedTextStageItem(
     val family = customFam ?: baseFamily
     val textColor = parseColorSafe(overlay.colorHex, Color.White)
     val bgColor = parseColorSafe(overlay.bgColorHex, Color.Black)
-    val glow = overlay.animation.equals("Glow", ignoreCase = true)
+    val borderColor = parseColorSafe(overlay.borderColorHex, Color.Black)
+    val shadowColor = parseColorSafe(overlay.shadowColorHex, Color.Black)
+    val glowColor = parseColorSafe(overlay.glowColorHex, textColor)
+    val glowActive = overlay.glowIntensity > 0.05f || overlay.animation.equals("Glow", ignoreCase = true)
+    val labelShape = when (overlay.labelShape.uppercase()) {
+        "SHARP" -> RoundedCornerShape(2.dp)
+        "PILL" -> RoundedCornerShape(99.dp)
+        else -> RoundedCornerShape(10.dp)
+    }
 
     Surface(
         modifier = Modifier
@@ -327,10 +335,11 @@ fun AnimatedTextStageItem(
                 }
             }
             .clickable { onSelect() },
-        shape = RoundedCornerShape(10.dp),
-        color = if (overlay.pillEnabled) bgColor.copy(alpha = 0.86f) else Color.Transparent,
+        shape = labelShape,
+        color = if (overlay.pillEnabled && overlay.labelShape.uppercase() != "NONE") bgColor.copy(alpha = 0.88f) else Color.Transparent,
         border = when {
             selected -> BorderStroke(1.5.dp, Color(0xFF00F5FF))
+            overlay.borderWidthDp > 0.4f -> BorderStroke(overlay.borderWidthDp.dp, borderColor)
             overlay.outlineEnabled && overlay.pillEnabled -> BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
             else -> null
         }
@@ -344,11 +353,15 @@ fun AnimatedTextStageItem(
                 fontSize = (overlay.fontSizeSp * 0.78f).coerceIn(13f, 34f).sp,
                 letterSpacing = if (overlay.fontStyle == TextFontStyle.CONDENSED) 1.2.sp else 0.sp,
                 shadow = when {
-                    glow -> Shadow(color = textColor.copy(alpha = 0.95f), offset = Offset.Zero, blurRadius = 18f)
+                    glowActive -> Shadow(
+                        color = glowColor.copy(alpha = (0.55f + overlay.glowIntensity * 0.45f).coerceIn(0f, 1f)),
+                        offset = Offset.Zero,
+                        blurRadius = (14f + overlay.glowIntensity * 20f).coerceIn(10f, 34f)
+                    )
                     overlay.shadowEnabled || overlay.outlineEnabled -> Shadow(
-                        color = Color.Black.copy(alpha = 0.9f),
-                        offset = Offset(0f, 3f),
-                        blurRadius = if (overlay.outlineEnabled) 6f else 10f
+                        color = shadowColor.copy(alpha = 0.9f),
+                        offset = Offset(overlay.shadowOffsetX, overlay.shadowOffsetY),
+                        blurRadius = if (overlay.outlineEnabled && overlay.shadowBlur < 4f) 6f else overlay.shadowBlur.coerceAtLeast(1f)
                     )
                     else -> null
                 }
@@ -778,42 +791,188 @@ fun TextStylePickerPanel(
                 )
             }
 
-            Text("Text Color", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(CreativePacks.textColorSwatches) { hex ->
-                    val c = parseColorSafe(hex)
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(c)
-                            .border(
-                                if (selected.colorHex.equals(hex, true)) 2.5.dp else 1.dp,
-                                if (selected.colorHex.equals(hex, true)) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f),
-                                CircleShape
-                            )
-                            .clickable { onUpdateText(selected.id) { it.copy(colorHex = hex) } }
+            var styleTab by remember { mutableStateOf("TEXT") }
+            val styleTabs = listOf("TEXT", "BORDER", "SHADOW", "GLOW", "LABEL", "OPACITY")
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(styleTabs) { tab ->
+                    FilterChip(
+                        selected = styleTab == tab,
+                        onClick = { styleTab = tab },
+                        label = { Text(tab) }
                     )
                 }
             }
 
-            Text("Box Color", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(CreativePacks.textBgSwatches) { hex ->
-                    val c = parseColorSafe(hex)
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(c)
-                            .border(
-                                if (selected.bgColorHex.equals(hex, true)) 2.5.dp else 1.dp,
-                                if (selected.bgColorHex.equals(hex, true)) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f),
-                                RoundedCornerShape(7.dp)
+            when (styleTab) {
+                "TEXT" -> {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(CreativePacks.textColorSwatches) { hex ->
+                            val c = parseColorSafe(hex)
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(c)
+                                    .border(
+                                        if (selected.colorHex.equals(hex, true)) 2.5.dp else 1.dp,
+                                        if (selected.colorHex.equals(hex, true)) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f),
+                                        CircleShape
+                                    )
+                                    .clickable { onUpdateText(selected.id) { it.copy(colorHex = hex) } }
                             )
-                            .clickable { onUpdateText(selected.id) { it.copy(bgColorHex = hex, pillEnabled = true) } }
+                        }
+                    }
+                    StudioSliderRow(
+                        label = "Size",
+                        value = selected.scale,
+                        valueRange = 0.6f..2.2f,
+                        valueLabel = "%.1f×".format(selected.scale),
+                        onValueChange = { v -> onUpdateText(selected.id) { it.copy(scale = v) } }
+                    )
+                }
+                "BORDER" -> {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(CreativePacks.textColorSwatches) { hex ->
+                            val c = parseColorSafe(hex)
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(c)
+                                    .border(
+                                        if (selected.borderColorHex.equals(hex, true)) 2.5.dp else 1.dp,
+                                        if (selected.borderColorHex.equals(hex, true)) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f),
+                                        CircleShape
+                                    )
+                                    .clickable { onUpdateText(selected.id) { it.copy(borderColorHex = hex, borderWidthDp = maxOf(it.borderWidthDp, 1.5f)) } }
+                            )
+                        }
+                    }
+                    StudioSliderRow(
+                        label = "Border Width",
+                        value = selected.borderWidthDp,
+                        valueRange = 0f..5f,
+                        valueLabel = "%.1f dp".format(selected.borderWidthDp),
+                        onValueChange = { v -> onUpdateText(selected.id) { it.copy(borderWidthDp = v) } }
+                    )
+                }
+                "SHADOW" -> {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(CreativePacks.textColorSwatches) { hex ->
+                            val c = parseColorSafe(hex)
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(c)
+                                    .border(
+                                        if (selected.shadowColorHex.equals(hex, true)) 2.5.dp else 1.dp,
+                                        if (selected.shadowColorHex.equals(hex, true)) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f),
+                                        CircleShape
+                                    )
+                                    .clickable { onUpdateText(selected.id) { it.copy(shadowColorHex = hex, shadowEnabled = true) } }
+                            )
+                        }
+                    }
+                    StudioSliderRow(
+                        label = "Offset X",
+                        value = selected.shadowOffsetX,
+                        valueRange = -12f..12f,
+                        valueLabel = "${selected.shadowOffsetX.roundToInt()}",
+                        onValueChange = { v -> onUpdateText(selected.id) { it.copy(shadowOffsetX = v, shadowEnabled = true) } }
+                    )
+                    StudioSliderRow(
+                        label = "Offset Y",
+                        value = selected.shadowOffsetY,
+                        valueRange = -12f..12f,
+                        valueLabel = "${selected.shadowOffsetY.roundToInt()}",
+                        onValueChange = { v -> onUpdateText(selected.id) { it.copy(shadowOffsetY = v, shadowEnabled = true) } }
+                    )
+                    StudioSliderRow(
+                        label = "Blur",
+                        value = selected.shadowBlur,
+                        valueRange = 0f..24f,
+                        valueLabel = "${selected.shadowBlur.roundToInt()}",
+                        onValueChange = { v -> onUpdateText(selected.id) { it.copy(shadowBlur = v, shadowEnabled = true) } }
+                    )
+                }
+                "GLOW" -> {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(CreativePacks.textColorSwatches) { hex ->
+                            val c = parseColorSafe(hex)
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(c)
+                                    .border(
+                                        if (selected.glowColorHex.equals(hex, true)) 2.5.dp else 1.dp,
+                                        if (selected.glowColorHex.equals(hex, true)) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f),
+                                        CircleShape
+                                    )
+                                    .clickable { onUpdateText(selected.id) { it.copy(glowColorHex = hex, glowIntensity = maxOf(it.glowIntensity, 0.55f)) } }
+                            )
+                        }
+                    }
+                    StudioSliderRow(
+                        label = "Glow Intensity",
+                        value = selected.glowIntensity,
+                        valueRange = 0f..1f,
+                        valueLabel = "${(selected.glowIntensity * 100).roundToInt()}%",
+                        onValueChange = { v -> onUpdateText(selected.id) { it.copy(glowIntensity = v) } }
+                    )
+                }
+                "LABEL" -> {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf("NONE", "SHARP", "ROUNDED", "PILL")) { shapeName ->
+                            FilterChip(
+                                selected = selected.labelShape.equals(shapeName, true),
+                                onClick = {
+                                    onUpdateText(selected.id) {
+                                        it.copy(labelShape = shapeName, pillEnabled = shapeName != "NONE")
+                                    }
+                                },
+                                label = { Text(shapeName.lowercase().replaceFirstChar { ch -> ch.uppercase() }) }
+                            )
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(CreativePacks.textBgSwatches) { hex ->
+                            val c = parseColorSafe(hex)
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(c)
+                                    .border(
+                                        if (selected.bgColorHex.equals(hex, true)) 2.5.dp else 1.dp,
+                                        if (selected.bgColorHex.equals(hex, true)) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f),
+                                        RoundedCornerShape(7.dp)
+                                    )
+                                    .clickable { onUpdateText(selected.id) { it.copy(bgColorHex = hex, pillEnabled = true, labelShape = if (it.labelShape == "NONE") "ROUNDED" else it.labelShape) } }
+                            )
+                        }
+                    }
+                }
+                "OPACITY" -> {
+                    StudioSliderRow(
+                        label = "Opacity",
+                        value = selected.opacity,
+                        valueRange = 0.15f..1f,
+                        valueLabel = "${(selected.opacity * 100).roundToInt()}%",
+                        onValueChange = { v -> onUpdateText(selected.id) { it.copy(opacity = v) } }
+                    )
+                    StudioSliderRow(
+                        label = "Rotate",
+                        value = selected.rotationDeg,
+                        valueRange = -45f..45f,
+                        valueLabel = "${selected.rotationDeg.roundToInt()}°",
+                        onValueChange = { v -> onUpdateText(selected.id) { it.copy(rotationDeg = v) } }
                     )
                 }
             }
@@ -828,28 +987,6 @@ fun TextStylePickerPanel(
                     )
                 }
             }
-
-            StudioSliderRow(
-                label = "Size",
-                value = selected.scale,
-                valueRange = 0.6f..2.2f,
-                valueLabel = "%.1f×".format(selected.scale),
-                onValueChange = { v -> onUpdateText(selected.id) { it.copy(scale = v) } }
-            )
-            StudioSliderRow(
-                label = "Rotate",
-                value = selected.rotationDeg,
-                valueRange = -35f..35f,
-                valueLabel = "${selected.rotationDeg.roundToInt()}°",
-                onValueChange = { v -> onUpdateText(selected.id) { it.copy(rotationDeg = v) } }
-            )
-            StudioSliderRow(
-                label = "Opacity",
-                value = selected.opacity,
-                valueRange = 0.2f..1f,
-                valueLabel = "${(selected.opacity * 100).roundToInt()}%",
-                onValueChange = { v -> onUpdateText(selected.id) { it.copy(opacity = v) } }
-            )
         }
     }
 }

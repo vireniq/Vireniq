@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 enum class VideoResumeMode(val label: String, val desc: String) {
+    INLINE_BANNER("Continue Bar", "Auto-resume with inline Start Over bar"),
     ASK("Ask", "Prompt to Resume or Start Over"),
     ALWAYS_RESUME("Auto Resume", "Continue right where you left off"),
     START_OVER("Start Over", "Always begin from 00:00")
@@ -50,7 +51,7 @@ data class VideoWatchRecord(
 data class VideoHistoryState(
     val records: Map<String, VideoWatchRecord> = emptyMap(),
     val lastPlayedUri: String? = null,
-    val resumeMode: VideoResumeMode = VideoResumeMode.ASK
+    val resumeMode: VideoResumeMode = VideoResumeMode.INLINE_BANNER
 ) {
     val lastPlayedRecord: VideoWatchRecord?
         get() = lastPlayedUri?.let { records[it] }
@@ -206,9 +207,9 @@ class VideoPlaybackHistoryStore(context: Context) {
     }
 
     private fun loadState(): VideoHistoryState {
-        val modeRaw = prefs.getString(KEY_RESUME_MODE, VideoResumeMode.ASK.name)
-        val mode = runCatching { VideoResumeMode.valueOf(modeRaw ?: VideoResumeMode.ASK.name) }
-            .getOrDefault(VideoResumeMode.ASK)
+        val modeRaw = prefs.getString(KEY_RESUME_MODE, VideoResumeMode.INLINE_BANNER.name)
+        val mode = runCatching { VideoResumeMode.valueOf(modeRaw ?: VideoResumeMode.INLINE_BANNER.name) }
+            .getOrDefault(VideoResumeMode.INLINE_BANNER)
         val lastUri = prefs.getString(KEY_LAST_URI, null)?.takeIf { it.isNotBlank() }
         val raw = prefs.getString(KEY_RECORDS_JSON, null)
             ?: return VideoHistoryState(lastPlayedUri = lastUri, resumeMode = mode)

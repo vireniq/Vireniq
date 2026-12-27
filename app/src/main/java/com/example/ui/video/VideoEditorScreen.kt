@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,8 +24,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -33,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
@@ -49,10 +53,27 @@ import androidx.compose.material.icons.rounded.MovieFilter
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Speed
+import android.content.ContentValues
+import android.os.Environment
+import android.provider.MediaStore
+import android.widget.Toast
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Opacity
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.VideoStable
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -87,6 +108,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
@@ -171,15 +194,19 @@ import com.example.ui.components.TextStylePickerPanel
 import com.example.ui.components.VideoFxOverlay
 import com.example.ui.components.evaluateSpeedCurve
 import com.example.ui.components.formatTimecode
+import androidx.activity.compose.BackHandler
+import com.example.data.ClipAnimationPreset
+import com.example.data.ExportConfig
 import com.example.ui.theme.MonoTimecodeStyle
 import com.example.viewmodel.AiUiState
 import kotlin.math.roundToInt
 
 private enum class VideoTool(val label: String, val icon: ImageVector) {
     EDIT("Edit", Icons.Rounded.ContentCut),
-    CANVAS("Ratio/Stretch", Icons.Rounded.AspectRatio),
+    CANVAS("Canvas", Icons.Rounded.AspectRatio),
     PIP("PiP", Icons.Rounded.PictureInPictureAlt),
-    FX("FX", Icons.Rounded.AutoFixHigh),
+    FX("Effect", Icons.Rounded.AutoFixHigh),
+    ANIMATION("Anim", Icons.Rounded.AutoAwesome),
     FILTERS("Filters", Icons.Rounded.MovieFilter),
     ADJUST("Adjust", Icons.Rounded.Tune),
     HSL("HSL", Icons.Rounded.ColorLens),
@@ -192,6 +219,8 @@ private enum class VideoTool(val label: String, val icon: ImageVector) {
     DOODLE("Draw", Icons.Rounded.Brush),
     KEYFRAME("Keyframe", Icons.Rounded.Timeline),
     SPEED("Speed", Icons.Rounded.Speed),
+    VOLUME("Volume", Icons.AutoMirrored.Rounded.VolumeUp),
+    OPACITY("Opacity", Icons.Rounded.Opacity),
     BEATS("Beats", Icons.Rounded.MusicNote),
     STABILIZE("Stabilize", Icons.Rounded.VideoStable),
     AI("AI", Icons.Rounded.AutoAwesome)
@@ -217,7 +246,19 @@ fun VideoEditorScreen(
     onClipSpeed: (String, Float) -> Unit,
     onClipReverseToggle: (String) -> Unit,
     onClipTransition: (String, TransitionType) -> Unit,
+    onClipTransitionWithDuration: (String, TransitionType, Long) -> Unit = { id, t, _ -> onClipTransition(id, t) },
+    onApplyTransitionAll: (TransitionType, Long) -> Unit = { _, _ -> },
+    onApplySpeedAll: (Float) -> Unit = {},
+    onClipVolume: (String, Float) -> Unit = { _, _ -> },
+    onToggleClipMute: (String) -> Unit = {},
+    onToggleMuteAllClips: () -> Unit = {},
+    onClipOpacity: (String, Float) -> Unit = { _, _ -> },
+    onReplaceClipUri: (String, Uri) -> Unit = { _, _ -> },
+    onSwapClip: (String, Int) -> Unit = { _, _ -> },
+    onSwitchClipToPip: (String) -> Unit = {},
+    onSwitchPipToMain: (String) -> Unit = {},
     onFilterSelect: (String) -> Unit,
+    onFilterStrength: (Float) -> Unit = {},
     onAdjustChange: (com.example.data.ColorAdjustments) -> Unit,
     onChromaChange: (ChromaKeyConfig) -> Unit,
     onAspectRatio: (AspectRatioPreset) -> Unit,
@@ -262,6 +303,7 @@ fun VideoEditorScreen(
     onSpeedCurve: (SpeedCurvePreset) -> Unit = {},
     onVideoFx: (VideoFxPreset) -> Unit = {},
     onVideoFxIntensity: (Float) -> Unit = {},
+    onUpdateClipAnimation: (String, ClipAnimationPreset?, ClipAnimationPreset?, ClipAnimationPreset?, ClipAnimationPreset?, Long?) -> Unit = { _, _, _, _, _, _ -> },
     onAutoBeats: () -> Unit = {},
     onClearBeats: () -> Unit = {},
     onHslChange: (HslAdjustment) -> Unit = {},
@@ -281,7 +323,10 @@ fun VideoEditorScreen(
     onOpenMusicTab: () -> Unit,
     onRunAiEnhance: () -> Unit,
     onGenerateAiCaption: (String) -> Unit,
+    onUpdateExportConfig: (ExportConfig) -> Unit = {},
+    onSaveDraft: () -> Unit = {},
     onExportClick: () -> Unit,
+    onBack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -291,6 +336,18 @@ fun VideoEditorScreen(
     }
     var transitionTargetId by remember { mutableStateOf<String?>(null) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showExitDraftDialog by remember { mutableStateOf(false) }
+    var showInShotExportDialog by remember { mutableStateOf(false) }
+    var showHelpDialog by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(false) }
+    val uiScope = rememberCoroutineScope()
+    BackHandler {
+        when {
+            isFullscreen -> isFullscreen = false
+            transitionTargetId != null -> transitionTargetId = null
+            else -> showExitDraftDialog = true
+        }
+    }
     var stageW by remember { mutableFloatStateOf(1f) }
     var stageH by remember { mutableFloatStateOf(1f) }
     var selectedStickerId by remember { mutableStateOf<String?>(null) }
@@ -312,6 +369,13 @@ fun VideoEditorScreen(
     val mainClipPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) onAddClip(uri, 0) }
+
+    val replaceClipPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val id = selectedClipId ?: project.clips.firstOrNull()?.id
+        if (uri != null && id != null) onReplaceClipUri(id, uri)
+    }
 
     val overlayPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -363,6 +427,10 @@ fun VideoEditorScreen(
     LaunchedEffect(isPlaying, exoPlayer) {
         exoPlayer?.playWhenReady = isPlaying
     }
+    LaunchedEffect(selectedClip?.volume, selectedClip?.muted, exoPlayer) {
+        val vol = if (selectedClip?.muted == true) 0f else (selectedClip?.volume ?: 1f).coerceIn(0f, 1f)
+        exoPlayer?.volume = vol
+    }
     LaunchedEffect(selectedClip?.speed, selectedClip?.smoothSlowMo, project.speedCurve, playheadMs, project.totalDurationMs, exoPlayer) {
         val baseSpd = selectedClip?.speed ?: 1f
         val progress = (playheadMs.toFloat() / project.totalDurationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
@@ -388,28 +456,119 @@ fun VideoEditorScreen(
         } else null
     }
 
+    val isDarkCanvasBackdrop = InShotDarkBg
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(isDarkCanvasBackdrop)
     ) {
-        // Preview Stage
-        Box(
+        // Sleek 48dp Dark Matte + Yellow Studio Header Bar
+        if (!isFullscreen) Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(InShotPanelBg)
+                .statusBarsPadding()
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .height(44.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = { showExitDraftDialog = true },
+                modifier = Modifier.testTag("video_back_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back to Home",
+                    tint = Color.White
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { showRenameDialog = true }
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .testTag("video_rename_btn"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = project.title.ifBlank { "Untitled Video" },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = "Rename project",
+                    tint = InShotYellow.copy(alpha = 0.8f),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            IconButton(
+                onClick = { showHelpDialog = true },
+                modifier = Modifier.testTag("video_help_btn")
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.HelpOutline,
+                    contentDescription = "Editor tips",
+                    tint = InShotYellow,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Button(
+                onClick = { showInShotExportDialog = true },
+                shape = RoundedCornerShape(99.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = InShotYellow,
+                    contentColor = Color.Black
+                ),
+                modifier = Modifier
+                    .height(34.dp)
+                    .testTag("video_export_btn")
+            ) {
+                Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    "Export",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        // Maximized Dark Preview Stage
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(vertical = 2.dp),
+                .background(isDarkCanvasBackdrop)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center
         ) {
+            val targetRatio = project.aspectRatio.ratio.coerceIn(0.45f, 2.35f)
+            val availW = maxWidth
+            val availH = maxHeight
+            val stageBoxSizeMod = if (availH > 0.dp && (availW / availH) > targetRatio) {
+                Modifier.fillMaxHeight().aspectRatio(targetRatio)
+            } else {
+                Modifier.fillMaxWidth().aspectRatio(targetRatio)
+            }
             val canvasBgColor = try {
                 Color(android.graphics.Color.parseColor(project.canvasColorHex))
             } catch (_: Exception) {
                 Color(0xFF0C0C10)
             }
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(project.aspectRatio.ratio.coerceIn(0.45f, 2.35f))
+                modifier = stageBoxSizeMod
                     .clip(RoundedCornerShape(project.canvasCornerDp.coerceAtLeast(0f).dp))
                     .background(canvasBgColor),
                 contentAlignment = Alignment.Center
@@ -506,33 +665,109 @@ fun VideoEditorScreen(
                     val trType = splitCutFx.first
                     val trStrength = splitCutFx.second
                     val trAlpha = when (trType) {
-                        TransitionType.CROSSFADE, TransitionType.DISSOLVE -> (1f - trStrength * 0.78f).coerceIn(0.15f, 1f)
+                        TransitionType.CROSSFADE, TransitionType.DISSOLVE, TransitionType.APERTURE ->
+                            (1f - trStrength * 0.78f).coerceIn(0.15f, 1f)
+                        TransitionType.FADE_BLACK, TransitionType.FADE_WHITE ->
+                            (1f - trStrength * 0.9f).coerceIn(0.1f, 1f)
                         else -> 1f
                     }
                     val trScale = when (trType) {
-                        TransitionType.ZOOM_IN -> 1f + trStrength * 0.35f
-                        TransitionType.ZOOM_OUT -> (1f - trStrength * 0.25f).coerceAtLeast(0.72f)
-                        TransitionType.GLITCH -> 1f + trStrength * 0.08f
+                        TransitionType.ZOOM_IN, TransitionType.ZOOM_BLUR -> 1f + trStrength * 0.38f
+                        TransitionType.ZOOM_OUT -> (1f - trStrength * 0.28f).coerceAtLeast(0.68f)
+                        TransitionType.CIRCLE -> (1f - trStrength * 0.45f).coerceAtLeast(0.45f)
+                        TransitionType.WARP -> 1f + trStrength * 0.22f
+                        TransitionType.GLITCH, TransitionType.RGB_GLITCH, TransitionType.STATIC_GLITCH -> 1f + trStrength * 0.08f
                         else -> 1f
                     }
                     val trTx = when (trType) {
-                        TransitionType.SLIDE_LEFT -> -trStrength * stageW * 0.32f
-                        TransitionType.SLIDE_RIGHT -> trStrength * stageW * 0.32f
+                        TransitionType.SLIDE_LEFT, TransitionType.WIPE_LEFT -> -trStrength * stageW * 0.36f
+                        TransitionType.SLIDE_RIGHT, TransitionType.WIPE_RIGHT -> trStrength * stageW * 0.36f
                         TransitionType.WHIP -> trStrength * stageW * 0.45f
-                        TransitionType.GLITCH -> if ((playheadMs / 40L) % 2L == 0L) trStrength * 22f else -trStrength * 22f
+                        TransitionType.GLITCH, TransitionType.RGB_GLITCH, TransitionType.STATIC_GLITCH ->
+                            if ((playheadMs / 40L) % 2L == 0L) trStrength * 22f else -trStrength * 22f
+                        TransitionType.SLICE -> if ((playheadMs / 60L) % 2L == 0L) trStrength * 16f else -trStrength * 16f
                         else -> 0f
                     }
-                    val trRot = if (trType == TransitionType.WHIP) trStrength * 6f else 0f
+                    val trTy = when (trType) {
+                        TransitionType.SLIDE_UP, TransitionType.WIPE_UP -> -trStrength * stageH * 0.28f
+                        TransitionType.SLIDE_DOWN, TransitionType.WIPE_DOWN -> trStrength * stageH * 0.28f
+                        else -> 0f
+                    }
+                    val trRot = when (trType) {
+                        TransitionType.WHIP, TransitionType.SWING -> trStrength * 8f
+                        TransitionType.SPIN, TransitionType.RADIAL_BLUR -> trStrength * 24f
+                        else -> 0f
+                    }
+                    val trRotY = when (trType) {
+                        TransitionType.FLIP_3D -> trStrength * 75f
+                        TransitionType.CUBE_3D -> trStrength * 45f
+                        TransitionType.FOLD -> trStrength * 60f
+                        else -> 0f
+                    }
 
                     val mediaModifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
                             rotationZ = project.rotationDeg + (interpKf?.rotationDeg ?: 0f) + trRot
-                            translationX = trTx + project.videoPanX * stageW * 0.45f
-                            translationY = project.videoPanY * stageH * 0.45f
-                            scaleX = (if (project.flipH) -1f else 1f) * (interpKf?.scale ?: 1f) * smoothPulse * trScale * project.videoZoom
-                            scaleY = (if (project.flipV) -1f else 1f) * (interpKf?.scale ?: 1f) * smoothPulse * trScale * project.videoZoom
-                            alpha = (interpKf?.opacity ?: 1f) * trAlpha
+                            val clipIn = selectedClip?.inAnimation ?: ClipAnimationPreset.NONE
+                            val clipOut = selectedClip?.outAnimation ?: ClipAnimationPreset.NONE
+                            val clipCombo = selectedClip?.comboAnimation ?: ClipAnimationPreset.NONE
+                            val clipLoop = selectedClip?.loopAnimation ?: ClipAnimationPreset.NONE
+                            val animDur = (selectedClip?.animDurationMs ?: 600L).coerceAtLeast(200L).toFloat()
+                            val totalMs = project.totalDurationMs.coerceAtLeast(1000L).toFloat()
+                            val inFrac = (playheadMs / animDur).coerceIn(0f, 1f)
+                            val outFrac = ((totalMs - playheadMs) / animDur).coerceIn(0f, 1f)
+                            var animScale = 1f
+                            var animAlpha = 1f
+                            var animTx = 0f
+                            var animTy = 0f
+                            var animRot = 0f
+                            if (clipIn != ClipAnimationPreset.NONE && inFrac < 1f) {
+                                val inv = 1f - inFrac
+                                when (clipIn) {
+                                    ClipAnimationPreset.FADE -> animAlpha *= inFrac
+                                    ClipAnimationPreset.ZOOM_IN -> animScale *= (0.72f + 0.28f * inFrac)
+                                    ClipAnimationPreset.ZOOM_OUT -> animScale *= (1.35f - 0.35f * inFrac)
+                                    ClipAnimationPreset.SLIDE_LEFT -> animTx -= stageW * 0.45f * inv
+                                    ClipAnimationPreset.SLIDE_RIGHT -> animTx += stageW * 0.45f * inv
+                                    ClipAnimationPreset.SLIDE_UP, ClipAnimationPreset.RISE -> animTy += stageH * 0.35f * inv
+                                    ClipAnimationPreset.SLIDE_DOWN, ClipAnimationPreset.FALL -> animTy -= stageH * 0.35f * inv
+                                    ClipAnimationPreset.SHAKE_IN -> animTx += kotlin.math.sin(inFrac * 24f) * 18f * inv
+                                    else -> Unit
+                                }
+                            }
+                            if (clipOut != ClipAnimationPreset.NONE && outFrac < 1f) {
+                                val inv = 1f - outFrac
+                                when (clipOut) {
+                                    ClipAnimationPreset.FADE -> animAlpha *= outFrac
+                                    ClipAnimationPreset.ZOOM_IN -> animScale *= (1f + 0.3f * inv)
+                                    ClipAnimationPreset.ZOOM_OUT -> animScale *= (1f - 0.28f * inv)
+                                    ClipAnimationPreset.SLIDE_LEFT -> animTx -= stageW * 0.45f * inv
+                                    ClipAnimationPreset.SLIDE_RIGHT -> animTx += stageW * 0.45f * inv
+                                    ClipAnimationPreset.SLIDE_UP, ClipAnimationPreset.RISE -> animTy -= stageH * 0.35f * inv
+                                    ClipAnimationPreset.SLIDE_DOWN, ClipAnimationPreset.FALL -> animTy += stageH * 0.35f * inv
+                                    else -> Unit
+                                }
+                            }
+                            if (clipCombo != ClipAnimationPreset.NONE || clipLoop != ClipAnimationPreset.NONE) {
+                                val ph = (playheadMs / 1000f) * Math.PI.toFloat() * 2f
+                                when (if (clipLoop != ClipAnimationPreset.NONE) clipLoop else clipCombo) {
+                                    ClipAnimationPreset.PULSE -> animScale *= (1f + kotlin.math.sin(ph * 1.4f) * 0.06f)
+                                    ClipAnimationPreset.SWAY, ClipAnimationPreset.SWING -> animRot += kotlin.math.sin(ph) * 4f
+                                    ClipAnimationPreset.WAVY, ClipAnimationPreset.FLOAT -> animTy += kotlin.math.sin(ph * 1.1f) * 12f
+                                    ClipAnimationPreset.BOUNCE -> animTy -= kotlin.math.abs(kotlin.math.sin(ph * 1.5f)) * 16f
+                                    ClipAnimationPreset.ZOOM_SWAY -> { animScale *= 1.04f; animRot += kotlin.math.sin(ph) * 3f }
+                                    ClipAnimationPreset.SPIN, ClipAnimationPreset.SLOW_ROTATE -> animRot += (playheadMs / 25f) % 360f
+                                    else -> Unit
+                                }
+                            }
+                            rotationZ = (rotationZ + animRot)
+                            rotationY = trRotY
+                            translationX = trTx + project.videoPanX * stageW * 0.45f + animTx
+                            translationY = trTy + project.videoPanY * stageH * 0.45f + animTy
+                            scaleX = (if (project.flipH) -1f else 1f) * (interpKf?.scale ?: 1f) * smoothPulse * trScale * project.videoZoom * animScale
+                            scaleY = (if (project.flipV) -1f else 1f) * (interpKf?.scale ?: 1f) * smoothPulse * trScale * project.videoZoom * animScale
+                            alpha = (interpKf?.opacity ?: 1f) * trAlpha * animAlpha * (selectedClip?.opacity ?: 1f)
                         }
 
                     val targetResizeMode = when (project.videoFitMode) {
@@ -572,11 +807,19 @@ fun VideoEditorScreen(
                         )
                     }
 
-                    // Flash / Glitch Cut Overlay at Split Point
-                    if (trType == TransitionType.FLASH && trStrength > 0.05f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = (trStrength * 0.85f).coerceIn(0f, 0.85f))))
-                    } else if (trType == TransitionType.GLITCH && trStrength > 0.05f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF00F5FF).copy(alpha = trStrength * 0.22f)))
+                    // Flash / Fade / Glitch Cut Overlay at Split Point
+                    when (trType) {
+                        TransitionType.FLASH, TransitionType.FADE_WHITE -> if (trStrength > 0.05f) {
+                            Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = (trStrength * 0.88f).coerceIn(0f, 0.88f))))
+                        }
+                        TransitionType.FADE_BLACK -> if (trStrength > 0.05f) {
+                            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = (trStrength * 0.92f).coerceIn(0f, 0.92f))))
+                        }
+                        TransitionType.GLITCH, TransitionType.RGB_GLITCH, TransitionType.STATIC_GLITCH -> if (trStrength > 0.05f) {
+                            val tintCol = if (trType == TransitionType.RGB_GLITCH) Color(0xFFFF2E93) else Color(0xFF00F5FF)
+                            Box(modifier = Modifier.fillMaxSize().background(tintCol.copy(alpha = trStrength * 0.24f)))
+                        }
+                        else -> Unit
                     }
 
                     // Live Video FX Overlay
@@ -707,75 +950,121 @@ fun VideoEditorScreen(
                         }
                     }
 
-                    // Live Zoom & Rotation HUD pill with quick Reset
-                    if (kotlin.math.abs(project.videoZoom - 1f) > 0.02f ||
-                        kotlin.math.abs(project.rotationDeg) > 0.5f ||
-                        kotlin.math.abs(project.videoPanX) > 0.02f ||
-                        kotlin.math.abs(project.videoPanY) > 0.02f
-                    ) {
-                        val normDeg = (((project.rotationDeg + 180f) % 360f + 360f) % 360f - 180f).roundToInt()
-                        Surface(
-                            shape = RoundedCornerShape(99.dp),
-                            color = Color.Black.copy(alpha = 0.72f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .clip(RoundedCornerShape(99.dp))
-                                .clickable(onClick = onResetVideoTransform)
-                                .testTag("video_transform_hud_reset")
-                        ) {
-                            Text(
-                                text = "${"%.2f".format(project.videoZoom)}× • ${if (normDeg > 0) "+" else ""}${normDeg}°  ↺",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
+                    // Live Zoom & Rotation HUD pill relocated to transport bar so preview stays unobstructed
                 }
             }
         }
 
-        // Transport & Actions Bar
+        // Sleek Transport + Keyframe Diamond + Fullscreen Bar
+        val hasCustomTransform = kotlin.math.abs(project.videoZoom - 1f) > 0.02f ||
+            kotlin.math.abs(project.rotationDeg) > 0.5f ||
+            kotlin.math.abs(project.videoPanX) > 0.02f ||
+            kotlin.math.abs(project.videoPanY) > 0.02f
+        val kfAtPlayhead = project.keyframes.firstOrNull { kotlin.math.abs(it.timeMs - playheadMs) < 250L }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .background(InShotPanelBg)
+                .then(if (isFullscreen) Modifier.navigationBarsPadding() else Modifier)
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+                .height(48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = "${formatTimecode(playheadMs)} / ${formatTimecode(project.totalDurationMs)}",
+                text = "${formatTimecode(playheadMs).substringBefore('.')} / ${formatTimecode(project.totalDurationMs).substringBefore('.')}",
                 style = MonoTimecodeStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.width(126.dp)
+                color = Color.White.copy(alpha = 0.85f),
+                maxLines = 1,
+                softWrap = false
             )
-            IconButton(onClick = onTogglePlay, modifier = Modifier.testTag("video_play_pause_btn")) {
+            if (!isFullscreen) {
+                IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.testTag("video_undo_btn")) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = "Undo",
+                        tint = if (canUndo) Color.White else Color.White.copy(alpha = 0.28f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.testTag("video_redo_btn")) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Redo,
+                        contentDescription = "Redo",
+                        tint = if (canRedo) Color.White else Color.White.copy(alpha = 0.28f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            // Center Yellow Play/Pause Button
+            IconButton(
+                onClick = onTogglePlay,
+                modifier = Modifier.testTag("video_play_pause_btn")
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = InShotYellow,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = Color.Black,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (hasCustomTransform) {
+                val normDeg = (((project.rotationDeg + 180f) % 360f + 360f) % 360f - 180f).roundToInt()
+                Surface(
+                    shape = RoundedCornerShape(99.dp),
+                    color = InShotCardBg,
+                    border = BorderStroke(1.dp, InShotYellow.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(99.dp))
+                        .clickable(onClick = onResetVideoTransform)
+                        .testTag("video_transform_hud_reset")
+                ) {
+                    Text(
+                        text = "${"%.1f".format(project.videoZoom)}× ${normDeg}° ↺",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = InShotYellow,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
+                    )
+                }
+            }
+            // Keyframe Diamond Toggle (Yellow when active at playhead!)
+            IconButton(
+                onClick = {
+                    if (kfAtPlayhead != null) onRemoveKeyframe(kfAtPlayhead.id)
+                    else onAddKeyframe()
+                },
+                modifier = Modifier.testTag("video_keyframe_diamond_btn")
+            ) {
                 Icon(
-                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    tint = MaterialTheme.colorScheme.onSurface
+                    imageVector = Icons.Rounded.Diamond,
+                    contentDescription = if (kfAtPlayhead != null) "Remove keyframe" else "Add keyframe",
+                    tint = if (kfAtPlayhead != null) InShotYellow else Color.White.copy(alpha = 0.78f),
+                    modifier = Modifier.size(19.dp)
                 )
             }
-            IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.testTag("video_undo_btn")) {
-                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo")
-            }
-            IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.testTag("video_redo_btn")) {
-                Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo")
-            }
-            IconButton(onClick = { showRenameDialog = true }, modifier = Modifier.testTag("video_rename_btn")) {
-                Icon(Icons.Rounded.Edit, contentDescription = "Rename project")
-            }
-            // One-tap visible Fit / Fill-Crop / Stretch pill right on main toolbar!
+            // One-tap Fit / Fill / Stretch pill
             Surface(
                 shape = RoundedCornerShape(99.dp),
-                color = if (project.videoFitMode == VideoFitMode.STRETCH) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                color = if (project.videoFitMode == VideoFitMode.STRETCH) InShotYellow.copy(alpha = 0.2f) else InShotCardBg,
                 border = BorderStroke(
                     1.dp,
-                    if (project.videoFitMode == VideoFitMode.STRETCH) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                    if (project.videoFitMode == VideoFitMode.STRETCH) InShotYellow else Color.White.copy(alpha = 0.22f)
                 ),
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(99.dp))
                     .clickable {
                         val next = when (project.videoFitMode) {
@@ -787,117 +1076,159 @@ fun VideoEditorScreen(
                     }
                     .testTag("video_quick_stretch_btn")
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        Icons.Rounded.AspectRatio,
-                        contentDescription = "Cycle Fit, Fill/Crop, or Stretch",
-                        tint = if (project.videoFitMode == VideoFitMode.STRETCH) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        project.videoFitMode.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (project.videoFitMode == VideoFitMode.STRETCH) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                Text(
+                    text = project.videoFitMode.label.substringBefore(" "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (project.videoFitMode == VideoFitMode.STRETCH) InShotYellow else Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                )
             }
-            Spacer(Modifier.weight(1f))
-            Button(
-                onClick = onExportClick,
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                modifier = Modifier.testTag("video_export_btn")
+            // Fullscreen preview toggle
+            IconButton(
+                onClick = { isFullscreen = !isFullscreen },
+                modifier = Modifier.testTag("video_fullscreen_btn")
             ) {
-                Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Export", style = MaterialTheme.typography.labelLarge)
+                Icon(
+                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen preview",
+                    tint = if (isFullscreen) InShotYellow else Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(21.dp)
+                )
             }
         }
 
-        // Multi-Track Timeline
-        VideoTimelineBar(
-            project = project,
-            selectedClipId = selectedClip?.id,
-            playheadMs = playheadMs,
-            onSelectClip = { selectedClipId = it },
-            onTrimClip = onTrimClip,
-            onTransitionClick = { transitionTargetId = it },
-            onSeek = { ms ->
-                onSeek(ms)
-                exoPlayer?.seekTo(ms)
-            }
-        )
-
-        // Transition Picker Strip (when user taps transition pill)
-        transitionTargetId?.let { clipId ->
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Split Transition Animation", style = MaterialTheme.typography.titleSmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            val activeTrans = project.clips.firstOrNull { it.id == clipId }?.transitionAfter ?: TransitionType.NONE
-                            Text(
-                                "Apply All",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier
-                                    .clickable {
-                                        project.clips.forEach { c -> onClipTransition(c.id, activeTrans) }
-                                    }
-                                    .testTag("transition_apply_all_btn")
-                            )
-                            Text(
-                                "Done",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.clickable { transitionTargetId = null }
-                            )
+        if (!isFullscreen) {
+            // InShot Horizontal Icon + Label Tool Dock ABOVE the timeline
+            val captureCurrentFrame: () -> Unit = {
+                val uriStr = selectedClip?.uriString
+                if (uriStr.isNullOrBlank()) {
+                    Toast.makeText(context, "Import a video clip first to capture a frame", Toast.LENGTH_SHORT).show()
+                } else {
+                    uiScope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            val mmr = MediaMetadataRetriever()
+                            try {
+                                mmr.setDataSource(context, Uri.parse(uriStr))
+                                val bmp = mmr.getFrameAtTime(playheadMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                    ?: return@withContext false
+                                val values = ContentValues().apply {
+                                    put(MediaStore.Images.Media.DISPLAY_NAME, "Vreniq_Frame_${System.currentTimeMillis()}.jpg")
+                                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Vreniq")
+                                }
+                                val outUri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                                    ?: return@withContext false
+                                context.contentResolver.openOutputStream(outUri)?.use { os ->
+                                    bmp.compress(Bitmap.CompressFormat.JPEG, 95, os)
+                                }
+                                true
+                            } catch (_: Exception) {
+                                false
+                            } finally {
+                                runCatching { mmr.release() }
+                            }
                         }
-                    }
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(TransitionType.entries) { type ->
-                            FilterChip(
-                                selected = project.clips.firstOrNull { it.id == clipId }?.transitionAfter == type,
-                                onClick = { onClipTransition(clipId, type) },
-                                label = { Text(type.label) },
-                                modifier = Modifier.testTag("transition_chip_${type.name.lowercase()}")
-                            )
-                        }
+                        Toast.makeText(
+                            context,
+                            if (ok) "Frame captured to Pictures/Vreniq!" else "Could not capture frame",
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
             }
-        }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(InShotPanelBg)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                VideoTool.entries.forEach { tool ->
+                    val selected = activeTool == tool && transitionTargetId == null
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) InShotYellow.copy(alpha = 0.16f) else Color.Transparent)
+                            .clickable {
+                                transitionTargetId = null
+                                activeTool = tool
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("video_tool_${tool.name.lowercase()}"),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = tool.icon,
+                            contentDescription = tool.label,
+                            tint = if (selected) InShotYellow else Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Text(
+                            text = tool.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) InShotYellow else Color.White.copy(alpha = 0.72f),
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    }
+                }
+                // One-tap InShot quick clip actions right in the dock
+                QuickDockAction(Icons.Rounded.SwapVert, "Switch", "video_quick_switch_pip") {
+                    selectedClip?.let { onSwitchClipToPip(it.id) }
+                }
+                QuickDockAction(Icons.Rounded.FolderOpen, "Replace", "video_quick_replace") {
+                    replaceClipPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                }
+                QuickDockAction(Icons.Rounded.CameraAlt, "Capture", "video_quick_capture", captureCurrentFrame)
+                QuickDockAction(Icons.Rounded.ContentCut, "Split", "video_quick_split") {
+                    selectedClip?.let { onSplitClip(it.id) }
+                }
+                QuickDockAction(Icons.Rounded.AcUnit, "Freeze", "video_quick_freeze") {
+                    selectedClip?.let { onFreezeFrame(it.id) }
+                }
+            }
+
+            // Transition Picker Overlay (replaces inspector cleanly when tapping white square pill)
+            val editingTransitionClip = transitionTargetId?.let { id -> project.clips.firstOrNull { it.id == id } }
+            if (editingTransitionClip != null) {
+                InShotTransitionPanel(
+                    clipId = editingTransitionClip.id,
+                    initialType = editingTransitionClip.transitionAfter,
+                    initialDurationMs = editingTransitionClip.transitionDurationMs,
+                    onApply = { id, t, dur -> onClipTransitionWithDuration(id, t, dur) },
+                    onApplyAll = { t, dur ->
+                        onApplyTransitionAll(t, dur)
+                        transitionTargetId = null
+                    },
+                    onCancel = { transitionTargetId = null }
+                )
+            } else {
 
         // Active Tool Inspector Panel
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            color = InShotPanelBg,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(
                     when (activeTool) {
                         VideoTool.PIP,
+                        VideoTool.FX,
+                        VideoTool.ANIMATION,
+                        VideoTool.FILTERS,
+                        VideoTool.ADJUST,
                         VideoTool.STICKERS,
                         VideoTool.TEXT,
                         VideoTool.RETOUCH,
                         VideoTool.CROP,
                         VideoTool.DOODLE,
-                        VideoTool.SPEED -> 268.dp
-                        else -> 154.dp
+                        VideoTool.SPEED -> 200.dp
+                        VideoTool.EDIT -> 100.dp
+                        else -> 132.dp
                     }
                 )
         ) {
@@ -908,14 +1239,20 @@ fun VideoEditorScreen(
                     onSelectPip = { selectedPipId = it },
                     onAddPip = onAddPip,
                     onUpdatePip = onUpdatePip,
-                    onRemovePip = onRemovePip
+                    onRemovePip = onRemovePip,
+                    onSwitchToMain = onSwitchPipToMain
                 )
 
-                VideoTool.FX -> FxPickerPanel(
+                VideoTool.FX -> InShotEffectPickerPanel(
                     activeFx = project.videoFx,
                     intensity = project.videoFxIntensity,
                     onSelectFx = onVideoFx,
                     onIntensityChange = onVideoFxIntensity
+                )
+
+                VideoTool.ANIMATION -> InShotAnimationPanel(
+                    clip = selectedClip,
+                    onUpdateClipAnimation = onUpdateClipAnimation
                 )
 
                 VideoTool.HSL -> HslColorMixerPanel(
@@ -1028,28 +1365,17 @@ fun VideoEditorScreen(
                     )
                 }
 
-                VideoTool.FILTERS -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    FilterSwatchStrip(
-                        previewUri = project.photoUriString,
-                        fallbackResId = R.drawable.img_sample_cinema,
-                        selectedFilterId = project.filterId,
-                        onSelect = onFilterSelect
-                    )
-                }
+                VideoTool.FILTERS -> InShotFilterPanel(
+                    selectedFilterId = project.filterId,
+                    filterStrength = project.filterStrength,
+                    onSelectFilter = onFilterSelect,
+                    onStrengthChange = onFilterStrength
+                )
 
-                VideoTool.ADJUST -> Column(
-                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    val adj = project.adjustments
-                    StudioSliderRow("Brightness", adj.brightness, -0.5f..0.5f, "%+.2f".format(adj.brightness), { onAdjustChange(adj.copy(brightness = it)) })
-                    StudioSliderRow("Contrast", adj.contrast, 0.5f..1.8f, "%.2f".format(adj.contrast), { onAdjustChange(adj.copy(contrast = it)) })
-                    StudioSliderRow("Saturation", adj.saturation, 0f..2f, "%.2f".format(adj.saturation), { onAdjustChange(adj.copy(saturation = it)) })
-                    StudioSliderRow("Warmth", adj.warmth, -0.5f..0.5f, "%+.2f".format(adj.warmth), { onAdjustChange(adj.copy(warmth = it)) })
-                    StudioSliderRow("Exposure", adj.exposure, -1f..1f, "%+.2f EV".format(adj.exposure), { onAdjustChange(adj.copy(exposure = it)) })
-                    StudioSliderRow("Sharpness", adj.sharpness, 0f..1f, "${(adj.sharpness * 100).toInt()}%", { onAdjustChange(adj.copy(sharpness = it)) })
-                    StudioSliderRow("Vignette", adj.vignette, 0f..1f, "${(adj.vignette * 100).toInt()}%", { onAdjustChange(adj.copy(vignette = it)) })
-                }
+                VideoTool.ADJUST -> InShotAdjustPanel(
+                    adjustments = project.adjustments,
+                    onChange = onAdjustChange
+                )
 
                 VideoTool.TRANSFORM -> Column(
                     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1306,125 +1632,83 @@ fun VideoEditorScreen(
                     }
                 }
 
-                VideoTool.SPEED -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                VideoTool.SPEED -> InShotSpeedPanel(
+                    clip = selectedClip,
+                    totalProjectDurationMs = project.totalDurationMs,
+                    speedCurve = project.speedCurve,
+                    audioDucking = project.audioDucking,
+                    onClipSpeed = onClipSpeed,
+                    onApplySpeedAll = onApplySpeedAll,
+                    onToggleSmoothSlowMo = onToggleSmoothSlowMo,
+                    onReverseToggle = onClipReverseToggle,
+                    onSpeedCurve = onSpeedCurve,
+                    onToggleDucking = onToggleProjectDucking,
+                    onExportReversedMp4 = onExportReversedMp4,
+                    onExportSmoothSlowMoMp4 = onExportSmoothSlowMoMp4
+                )
+
+                VideoTool.VOLUME -> Column(
+                    modifier = Modifier.fillMaxSize().background(InShotPanelBg).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val spd = selectedClip?.speed ?: 1f
-                    StudioSliderRow("Clip Speed", spd, 0.2f..4.0f, "%.2f×".format(spd), {
-                        selectedClip?.let { c -> onClipSpeed(c.id, it) }
-                    })
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selectedClip?.smoothSlowMo == true) {
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (selectedClip?.smoothSlowMo == true) MaterialTheme.colorScheme.secondary
-                            else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.SlowMotionVideo,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Column {
-                                    Text(
-                                        "Smooth Slow-Mo Flow",
-                                        style = MaterialTheme.typography.labelLarge
-                                    )
-                                    Text(
-                                        "Smooth optical frame blending for 0.2×–0.9× speed (works offline)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            Switch(
-                                checked = selectedClip?.smoothSlowMo == true,
-                                onCheckedChange = {
-                                    selectedClip?.let { c -> onToggleSmoothSlowMo(c.id) }
-                                },
-                                modifier = Modifier.testTag("smooth_slow_mo_switch")
-                            )
-                        }
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
-                            FilterChip(
-                                selected = selectedClip?.reversed == true,
-                                onClick = { selectedClip?.let { c -> onClipReverseToggle(c.id) } },
-                                label = { Text("Reverse") }
-                            )
-                        }
-                        item {
-                            FilterChip(
-                                selected = project.audioDucking,
-                                onClick = onToggleProjectDucking,
-                                label = { Text(if (project.audioDucking) "Ducking ON" else "Audio Ducking") },
-                                modifier = Modifier.testTag("video_ducking_chip")
-                            )
-                        }
-                        items(listOf(0.25f, 0.5f, 1f, 1.5f, 2f, 4f)) { s ->
-                            FilterChip(
-                                selected = kotlin.math.abs(spd - s) < 0.05f,
-                                onClick = { selectedClip?.let { c -> onClipSpeed(c.id, s) } },
-                                label = { Text("${s}×") }
-                            )
-                        }
-                    }
+                    val clip = selectedClip
+                    val vol = clip?.volume ?: 1f
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedButton(
-                            onClick = { selectedClip?.let { c -> onExportReversedMp4(c.id) } },
-                            enabled = selectedClip?.uriString != null,
-                            modifier = Modifier.weight(1f).testTag("export_reversed_mp4_btn")
-                        ) {
-                            Text("Export Reversed MP4", style = MaterialTheme.typography.labelSmall)
-                        }
-                        OutlinedButton(
-                            onClick = { selectedClip?.let { c -> onExportSmoothSlowMoMp4(c.id) } },
-                            enabled = selectedClip?.uriString != null,
-                            modifier = Modifier.weight(1f).testTag("export_smooth_slomo_mp4_btn")
-                        ) {
-                            Text("Export Slow-Mo MP4", style = MaterialTheme.typography.labelSmall)
+                        Text("Clip Volume", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("${(if (clip?.muted == true) 0 else (vol * 100).roundToInt())}%", color = InShotYellow, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            IconButton(onClick = { clip?.let { onToggleClipMute(it.id) } }) {
+                                Icon(
+                                    if (clip?.muted == true) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                    "Toggle mute",
+                                    tint = InShotYellow
+                                )
+                            }
                         }
                     }
-                    Text("Velocity Curve Preset", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    SpeedCurveGraph(curve = project.speedCurve)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(SpeedCurvePreset.entries) { preset ->
-                            FilterChip(
-                                selected = project.speedCurve == preset,
-                                onClick = { onSpeedCurve(preset) },
-                                label = { Text(preset.label) },
-                                modifier = Modifier.testTag("speed_curve_${preset.name.lowercase()}")
-                            )
-                        }
+                    Slider(
+                        value = if (clip?.muted == true) 0f else vol,
+                        onValueChange = { v -> clip?.let { onClipVolume(it.id, v) } },
+                        valueRange = 0f..2f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = InShotYellow,
+                            activeTrackColor = InShotYellow,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Drag above 100% to boost quiet clips up to 200%.", color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall)
+                }
+
+                VideoTool.OPACITY -> Column(
+                    modifier = Modifier.fillMaxSize().background(InShotPanelBg).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val clip = selectedClip
+                    val op = clip?.opacity ?: 1f
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Clip Opacity", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text("${(op * 100).roundToInt()}%", color = InShotYellow, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     }
+                    Slider(
+                        value = op,
+                        onValueChange = { v -> clip?.let { onClipOpacity(it.id, v) } },
+                        valueRange = 0f..1f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = InShotYellow,
+                            activeTrackColor = InShotYellow,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 VideoTool.STABILIZE -> Column(
@@ -1477,42 +1761,32 @@ fun VideoEditorScreen(
                     }
                 }
             }
-        }
+            } // end inspector Surface
+            } // end inspector when (transitionTargetId == null)
 
-        // Bottom Tool Dock
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            VideoTool.entries.forEach { tool ->
-                val selected = activeTool == tool
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                        .clickable { activeTool = tool }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag("video_tool_${tool.name.lowercase()}"),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = tool.icon,
-                        contentDescription = tool.label,
-                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = tool.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
+            // Multi-Track Timeline anchored at bottom with coral '+' & Mute Clip
+            VideoTimelineBar(
+                project = project,
+                selectedClipId = selectedClip?.id,
+                activeTransitionClipId = transitionTargetId,
+                playheadMs = playheadMs,
+                onSelectClip = { selectedClipId = it },
+                onAddClipClick = {
+                    mainClipPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                },
+                onToggleMuteAllClips = onToggleMuteAllClips,
+                onSwapClip = onSwapClip,
+                onTrimClip = onTrimClip,
+                onTransitionClick = { id ->
+                    transitionTargetId = if (transitionTargetId == id) null else id
+                },
+                onSeek = { ms ->
+                    onSeek(ms)
+                    exoPlayer?.seekTo(ms)
+                },
+                modifier = Modifier.navigationBarsPadding()
+            )
+        } // end if (!isFullscreen)
     }
 
     if (showRenameDialog) {
@@ -1541,6 +1815,68 @@ fun VideoEditorScreen(
             dismissButton = {
                 TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
             }
+        )
+    }
+
+    if (showInShotExportDialog) {
+        InShotExportDialog(
+            durationMs = project.totalDurationMs.coerceAtLeast(1000L),
+            initialConfig = project.exportConfig,
+            onDismiss = { showInShotExportDialog = false },
+            onExport = { cfg ->
+                onUpdateExportConfig(cfg)
+                showInShotExportDialog = false
+                onExportClick()
+            }
+        )
+    }
+
+    if (showExitDraftDialog) {
+        InShotExitDraftDialog(
+            onSaveDraft = {
+                onSaveDraft()
+                showExitDraftDialog = false
+                onBack()
+            },
+            onDiscard = {
+                showExitDraftDialog = false
+                onBack()
+            },
+            onDismiss = { showExitDraftDialog = false }
+        )
+    }
+
+    if (showHelpDialog) {
+        InShotEditorHelpDialog(onDismiss = { showHelpDialog = false })
+    }
+}
+
+@Composable
+private fun QuickDockAction(
+    icon: ImageVector,
+    label: String,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = InShotYellow.copy(alpha = 0.92f),
+            modifier = Modifier.size(19.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.8f),
+            maxLines = 1
         )
     }
 }

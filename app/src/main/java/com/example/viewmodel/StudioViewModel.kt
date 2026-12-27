@@ -479,7 +479,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun setVideoFx(fx: VideoFxPreset) = mutate { it.copy(videoFx = fx) }
 
     fun setVideoFxIntensity(value: Float) = mutate(recordHistory = false) {
-        it.copy(videoFxIntensity = value.coerceIn(0.2f, 1f))
+        it.copy(videoFxIntensity = value.coerceIn(0.15f, 1f))
+    }
+
+    fun setFilterStrength(strength: Float) = mutate(recordHistory = false) {
+        it.copy(filterStrength = strength.coerceIn(0f, 1f))
+    }
+
+    fun updateClipAnimation(
+        clipId: String,
+        inAnim: com.example.data.ClipAnimationPreset? = null,
+        outAnim: com.example.data.ClipAnimationPreset? = null,
+        comboAnim: com.example.data.ClipAnimationPreset? = null,
+        loopAnim: com.example.data.ClipAnimationPreset? = null,
+        durationMs: Long? = null
+    ) = mutate { proj ->
+        proj.copy(
+            clips = proj.clips.map { c ->
+                if (c.id == clipId) {
+                    c.copy(
+                        inAnimation = inAnim ?: c.inAnimation,
+                        outAnimation = outAnim ?: c.outAnimation,
+                        comboAnimation = comboAnim ?: c.comboAnimation,
+                        loopAnimation = loopAnim ?: c.loopAnimation,
+                        animDurationMs = durationMs?.coerceIn(200L, 3000L) ?: c.animDurationMs
+                    )
+                } else c
+            }
+        )
     }
 
     fun autoDetectBeats() {
@@ -704,11 +731,117 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setClipTransition(clipId: String, type: TransitionType, durationMs: Long = 500L) =
-        updateClip(clipId) { it.copy(transitionAfter = type, transitionDurationMs = durationMs) }
+        updateClip(clipId) { it.copy(transitionAfter = type, transitionDurationMs = durationMs.coerceIn(200L, 4000L)) }
+
+    fun applyTransitionToAll(type: TransitionType, durationMs: Long = 500L) {
+        val clamped = durationMs.coerceIn(200L, 4000L)
+        mutate { p ->
+            p.copy(clips = p.clips.map { it.copy(transitionAfter = type, transitionDurationMs = clamped) })
+        }
+        showMessage("Transition applied to all clips")
+    }
+
+    fun applySpeedToAll(speed: Float) {
+        val clamped = speed.coerceIn(0.2f, 100f)
+        mutate { p ->
+            p.copy(clips = p.clips.map { if (it.layerTrack == 0) it.copy(speed = clamped) else it })
+        }
+        showMessage("Speed ${"%.1f".format(clamped)}× applied to all clips")
+    }
+
+    fun setClipVolume(clipId: String, volume: Float) = mutate(recordHistory = false) { p ->
+        val clamped = volume.coerceIn(0f, 2f)
+        p.copy(clips = p.clips.map { if (it.id == clipId) it.copy(volume = clamped, muted = clamped <= 0.005f) else it })
+    }
+
+    fun toggleClipMute(clipId: String) = mutate { p ->
+        p.copy(clips = p.clips.map { if (it.id == clipId) it.copy(muted = !it.muted) else it })
+    }
+
+    fun toggleMuteAllClips() {
+        val mainClips = _currentProject.value.clips.filter { it.layerTrack == 0 }
+        val shouldMute = mainClips.any { !it.muted }
+        mutate { p ->
+            p.copy(clips = p.clips.map { if (it.layerTrack == 0) it.copy(muted = shouldMute) else it })
+        }
+        showMessage(if (shouldMute) "Clip audio muted" else "Clip audio unmuted")
+    }
+
+    fun setClipOpacity(clipId: String, opacity: Float) = mutate(recordHistory = false) { p ->
+        val clamped = opacity.coerceIn(0f, 1f)
+        p.copy(clips = p.clips.map { if (it.id == clipId) it.copy(opacity = clamped) else it })
+    }
+
+    fun replaceClipUri(clipId: String, uri: Uri) {
+        mutate { p ->
+            p.copy(clips = p.clips.map { if (it.id == clipId) it.copy(uriString = uri.toString()) else it })
+        }
+        showMessage("Clip replaced")
+    }
+
+    fun swapMainClip(clipId: String, direction: Int) {
+        mutate { p ->
+            val main = p.clips.filter { it.layerTrack == 0 }.toMutableList()
+            val others = p.clips.filter { it.layerTrack != 0 }
+            val idx = main.indexOfFirst { it.id == clipId }
+            val targetIdx = idx + direction
+            if (idx == -1 || targetIdx !in main.indices) return@mutate p
+            val tmp = main[idx]
+            main[idx] = main[targetIdx]
+            main[targetIdx] = tmp
+            p.copy(clips = main + others)
+        }
+        showMessage(if (direction < 0) "Clip moved left" else "Clip moved right")
+    }
+
+    fun switchClipToPip(clipId: String) {
+        val proj = _currentProject.value
+        val clip = proj.clips.firstOrNull { it.id == clipId } ?: return
+        val mainCount = proj.clips.count { it.layerTrack == 0 }
+        mutate { p ->
+            val remainingClips = if (mainCount > 1 || clip.layerTrack != 0) {
+                p.clips.filterNot { it.id == clipId }
+            } else {
+                p.clips
+            }
+            val newPip = PipOverlayItem(
+                label = clip.label,
+                uriString = clip.uriString,
+                isVideo = true,
+                maskShape = PipMaskShape.NONE,
+                opacity = clip.opacity
+            )
+            p.copy(clips = remainingClips, pips = p.pips + newPip)
+        }
+        showMessage(if (mainCount > 1 || clip.layerTrack != 0) "Switched to PiP layer" else "Copied to PiP layer")
+    }
+
+    fun switchPipToMainClip(pipId: String) {
+        val pip = _currentProject.value.pips.firstOrNull { it.id == pipId } ?: return
+        mutate { p ->
+            val newClip = VideoClip(
+                label = pip.label.ifBlank { "Main Clip" },
+                uriString = pip.uriString,
+                startMs = 0L,
+                endMs = 5000L,
+                opacity = pip.opacity,
+                layerTrack = 0
+            )
+            p.copy(
+                clips = p.clips + newClip,
+                pips = p.pips.filterNot { it.id == pipId }
+            )
+        }
+        showMessage("Switched to main track")
+    }
 
     fun duplicateClip(clipId: String) = mutate { p ->
         val c = p.clips.firstOrNull { it.id == clipId } ?: return@mutate p
-        p.copy(clips = p.clips + c.copy(id = "${c.id}_d", label = "${c.label} Copy"))
+        val idx = p.clips.indexOfFirst { it.id == clipId }
+        val copy = c.copy(id = "${c.id}_${System.currentTimeMillis() % 10000}", label = "${c.label} Copy")
+        val next = p.clips.toMutableList()
+        if (idx >= 0) next.add(idx + 1, copy) else next.add(copy)
+        p.copy(clips = next)
     }
 
     fun deleteClip(clipId: String) = mutate { p ->

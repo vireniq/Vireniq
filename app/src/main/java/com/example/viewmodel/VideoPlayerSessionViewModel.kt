@@ -3,9 +3,13 @@ package com.example.viewmodel
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
+import com.example.data.PlayerLoopMode
+import com.example.data.PlayerShortcut
 import com.example.data.StudioTab
 import com.example.data.VideoHistoryState
 import com.example.data.VideoPlaybackHistoryStore
+import com.example.data.VideoPlayerSettings
+import com.example.data.VideoPlayerSettingsStore
 import com.example.data.VideoResumeMode
 import com.example.data.VideoWatchRecord
 import com.example.ui.player.PlayerDecoderMode
@@ -52,6 +56,14 @@ data class VideoPlayerSessionState(
     val browserView: VideoBrowserView = VideoBrowserView.FOLDERS,
     val sortOption: VideoSortOption = VideoSortOption.NEWEST,
     val pendingResumePrompt: PendingResumePrompt? = null,
+    val inlineContinueBannerMs: Long? = null,
+    val nightModeEnabled: Boolean = false,
+    val mirrorH: Boolean = false,
+    val flipV: Boolean = false,
+    val loopMode: PlayerLoopMode = PlayerLoopMode.NONE,
+    val shuffleEnabled: Boolean = false,
+    val backgroundPlayActive: Boolean = false,
+    val audioDelayMs: Long = 0L,
     val loadRequestId: Long = 0L
 )
 
@@ -65,7 +77,16 @@ class VideoPlayerSessionViewModel(application: Application) : AndroidViewModel(a
     val historyStore = VideoPlaybackHistoryStore(application)
     val historyState: StateFlow<VideoHistoryState> = historyStore.state
 
-    private val _session = MutableStateFlow(VideoPlayerSessionState())
+    val settingsStore = VideoPlayerSettingsStore(application)
+    val playerSettings: StateFlow<VideoPlayerSettings> = settingsStore.settings
+
+    private val _session = MutableStateFlow(
+        VideoPlayerSessionState(
+            playbackSpeed = settingsStore.settings.value.defaultPlaybackSpeed,
+            backgroundPlayActive = settingsStore.settings.value.backgroundPlayEnabled,
+            audioDelayMs = settingsStore.settings.value.defaultAudioDelayMs
+        )
+    )
     val session: StateFlow<VideoPlayerSessionState> = _session.asStateFlow()
 
     fun setReturnTab(tab: StudioTab) {
@@ -106,20 +127,37 @@ class VideoPlayerSessionViewModel(application: Application) : AndroidViewModel(a
         val resolvedFolder = folderName.ifBlank { hist.recordFor(uri)?.folderName ?: "" }
         val resumable: VideoWatchRecord? = hist.resumableRecordFor(uri)
 
+        val inlineBannerPos: Long?
         val (startPos, shouldAutoPlay, prompt) = when {
-            resumable == null -> Triple(0L, true, null)
-            hist.resumeMode == VideoResumeMode.ALWAYS_RESUME -> Triple(resumable.positionMs, true, null)
-            hist.resumeMode == VideoResumeMode.START_OVER -> Triple(0L, true, null)
-            else -> Triple(
-                resumable.positionMs,
-                false,
-                PendingResumePrompt(
-                    uri = uri,
-                    title = resolvedTitle.ifBlank { uri.lastPathSegment?.substringAfterLast('/') ?: "Video" },
-                    positionMs = resumable.positionMs,
-                    durationMs = resumable.durationMs
+            resumable == null -> {
+                inlineBannerPos = null
+                Triple(0L, true, null)
+            }
+            hist.resumeMode == VideoResumeMode.INLINE_BANNER -> {
+                inlineBannerPos = resumable.positionMs
+                Triple(resumable.positionMs, true, null)
+            }
+            hist.resumeMode == VideoResumeMode.ALWAYS_RESUME -> {
+                inlineBannerPos = null
+                Triple(resumable.positionMs, true, null)
+            }
+            hist.resumeMode == VideoResumeMode.START_OVER -> {
+                inlineBannerPos = null
+                Triple(0L, true, null)
+            }
+            else -> {
+                inlineBannerPos = null
+                Triple(
+                    resumable.positionMs,
+                    false,
+                    PendingResumePrompt(
+                        uri = uri,
+                        title = resolvedTitle.ifBlank { uri.lastPathSegment?.substringAfterLast('/') ?: "Video" },
+                        positionMs = resumable.positionMs,
+                        durationMs = resumable.durationMs
+                    )
                 )
-            )
+            }
         }
 
         historyStore.markVideoStarted(
@@ -145,6 +183,7 @@ class VideoPlayerSessionViewModel(application: Application) : AndroidViewModel(a
                 loopAMs = -1L,
                 loopBMs = -1L,
                 pendingResumePrompt = prompt,
+                inlineContinueBannerMs = inlineBannerPos,
                 loadRequestId = cur.loadRequestId + 1L
             )
         }
@@ -333,6 +372,95 @@ class VideoPlayerSessionViewModel(application: Application) : AndroidViewModel(a
 
     fun setResumeMode(mode: VideoResumeMode) {
         historyStore.setResumeMode(mode)
+    }
+
+    fun removeFromHistory(uriString: String) {
+        historyStore.removeRecord(uriString)
+    }
+
+    fun openVideoFromStart(
+        uri: Uri,
+        queue: List<Uri> = listOf(uri),
+        queueIndex: Int = 0,
+        openedFromBrowser: Boolean,
+        title: String = "",
+        folderName: String = ""
+    ) {
+        historyStore.resetProgress(uri)
+        openVideo(
+            uri = uri,
+            queue = queue,
+            queueIndex = queueIndex,
+            openedFromBrowser = openedFromBrowser,
+            title = title,
+            folderName = folderName
+        )
+    }
+
+    fun dismissInlineContinueBanner() {
+        _session.update { it.copy(inlineContinueBannerMs = null) }
+    }
+
+    fun toggleNightMode() {
+        _session.update { it.copy(nightModeEnabled = !it.nightModeEnabled) }
+    }
+
+    fun toggleMirrorH() {
+        _session.update { it.copy(mirrorH = !it.mirrorH) }
+    }
+
+    fun toggleFlipV() {
+        _session.update { it.copy(flipV = !it.flipV) }
+    }
+
+    fun cycleLoopMode() {
+        _session.update { cur ->
+            val next = when (cur.loopMode) {
+                PlayerLoopMode.NONE -> PlayerLoopMode.ONE
+                PlayerLoopMode.ONE -> PlayerLoopMode.ALL
+                PlayerLoopMode.ALL -> PlayerLoopMode.NONE
+            }
+            cur.copy(loopMode = next)
+        }
+    }
+
+    fun toggleShuffle() {
+        _session.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
+    }
+
+    fun toggleBackgroundPlay() {
+        _session.update { it.copy(backgroundPlayActive = !it.backgroundPlayActive) }
+    }
+
+    fun setAudioDelayMs(delayMs: Long) {
+        _session.update { it.copy(audioDelayMs = delayMs.coerceIn(-3000L, 3000L)) }
+    }
+
+    fun resetVideoTransformAndDisplay() {
+        _session.update {
+            it.copy(
+                playbackSpeed = settingsStore.settings.value.defaultPlaybackSpeed,
+                nightModeEnabled = false,
+                mirrorH = false,
+                flipV = false,
+                audioBoostDb = 0f,
+                audioDelayMs = 0L,
+                loopAMs = -1L,
+                loopBMs = -1L
+            )
+        }
+    }
+
+    fun updateSettings(transform: (VideoPlayerSettings) -> VideoPlayerSettings) {
+        settingsStore.update(transform)
+    }
+
+    fun toggleShortcut(shortcut: PlayerShortcut) {
+        settingsStore.toggleShortcut(shortcut)
+    }
+
+    fun toggleBookmark(uri: Uri, positionMs: Long) {
+        settingsStore.toggleBookmark(uri.toString(), positionMs)
     }
 
     fun clearWatchHistory() {

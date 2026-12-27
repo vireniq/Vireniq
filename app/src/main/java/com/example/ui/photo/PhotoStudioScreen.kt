@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,8 +22,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -67,6 +70,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.runtime.rememberUpdatedState
@@ -94,6 +98,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -198,6 +204,7 @@ fun PhotoStudioScreen(
     hasCopiedGrade: Boolean = false,
     onRunAiEnhance: () -> Unit,
     onExportClick: () -> Unit,
+    onBack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var activeTool by remember { mutableStateOf(PhotoTool.FILTERS) }
@@ -242,93 +249,87 @@ fun PhotoStudioScreen(
         MaterialTheme.colorScheme.surfaceVariant
     }
 
+    val darkBackdrop = Color(0xFF0E1015)
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(darkBackdrop)
     ) {
-        // Photo Canvas Toolbar
+        // Sleek 48dp Dark Studio Header Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                .background(Color(0xFF14171F))
+                .statusBarsPadding()
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .height(44.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    modifier = Modifier.testTag("photo_import_btn")
-                ) {
-                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Pick photo from gallery")
-                }
-                IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.testTag("photo_undo_btn")) {
-                    Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo")
-                }
-                IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.testTag("photo_redo_btn")) {
-                    Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo")
-                }
-                IconButton(
-                    onClick = { compareEnabled = !compareEnabled },
-                    modifier = Modifier.testTag("photo_compare_btn")
-                ) {
-                    Icon(
-                        Icons.Rounded.Compare,
-                        contentDescription = "Toggle before and after compare",
-                        tint = if (compareEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                IconButton(onClick = onResetAdjust, modifier = Modifier.testTag("photo_reset_btn")) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Reset photo adjustments")
-                }
-                IconButton(onClick = onOpenCollage, modifier = Modifier.testTag("photo_collage_btn")) {
-                    Icon(Icons.Rounded.GridView, contentDescription = "Open photo collage maker", tint = MaterialTheme.colorScheme.secondary)
-                }
-                IconButton(onClick = onOpenMagicEraser, modifier = Modifier.testTag("photo_magic_eraser_btn")) {
-                    Icon(Icons.Rounded.AutoFixHigh, contentDescription = "Magic object eraser", tint = MaterialTheme.colorScheme.primary)
-                }
-                IconButton(onClick = onOpenBatchExport, modifier = Modifier.testTag("photo_batch_export_btn")) {
-                    Icon(Icons.Rounded.Collections, contentDescription = "Batch export multiple photos")
-                }
-                IconButton(onClick = onCopyGrade, modifier = Modifier.testTag("photo_copy_look_btn")) {
-                    Icon(Icons.Rounded.Palette, contentDescription = "Copy color look")
-                }
-                if (hasCopiedGrade) {
-                    IconButton(onClick = onPasteGrade, modifier = Modifier.testTag("photo_paste_look_btn")) {
-                        Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste color look", tint = MaterialTheme.colorScheme.primary)
-                    }
-                }
+            IconButton(onClick = onBack, modifier = Modifier.testTag("photo_back_btn")) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Home", tint = Color.White)
             }
-            Spacer(Modifier.width(6.dp))
+            Text(
+                text = project.title.ifBlank { "Photo Studio" },
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                modifier = Modifier.testTag("photo_import_btn")
+            ) {
+                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Pick photo from gallery", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.testTag("photo_undo_btn")) {
+                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo", tint = if (canUndo) Color.White else Color.White.copy(alpha = 0.3f), modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.testTag("photo_redo_btn")) {
+                Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo", tint = if (canRedo) Color.White else Color.White.copy(alpha = 0.3f), modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = { compareEnabled = !compareEnabled }, modifier = Modifier.testTag("photo_compare_btn")) {
+                Icon(
+                    Icons.Rounded.Compare,
+                    contentDescription = "Toggle before and after compare",
+                    tint = if (compareEnabled) MaterialTheme.colorScheme.primary else Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
             Button(
                 onClick = onExportClick,
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                modifier = Modifier.testTag("photo_export_btn")
+                shape = RoundedCornerShape(99.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.height(36.dp).testTag("photo_export_btn")
             ) {
-                Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Save", style = MaterialTheme.typography.labelLarge)
+                Text("Save", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
             }
         }
 
-        // Framed Photo Canvas Preview
-        Box(
+        // Maximized Dark Framed Photo Canvas Preview
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(vertical = 2.dp),
+                .background(darkBackdrop)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center
         ) {
+            val targetRatio = project.aspectRatio.ratio.coerceIn(0.45f, 2.35f)
+            val availW = maxWidth
+            val availH = maxHeight
+            val stageBoxSizeMod = if (availH > 0.dp && (availW / availH) > targetRatio) {
+                Modifier.fillMaxHeight().aspectRatio(targetRatio)
+            } else {
+                Modifier.fillMaxWidth().aspectRatio(targetRatio)
+            }
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(project.aspectRatio.ratio.coerceIn(0.45f, 2.35f))
+                modifier = stageBoxSizeMod
                     .clip(RoundedCornerShape(project.canvasCornerDp.coerceAtLeast(0f).dp))
                     .background(canvasBgColor),
                 contentAlignment = Alignment.Center
@@ -556,6 +557,38 @@ fun PhotoStudioScreen(
             }
         }
 
+        // Compact Secondary Quick-Actions Strip below canvas
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF14171F))
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            IconButton(onClick = onResetAdjust, modifier = Modifier.testTag("photo_reset_btn")) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Reset photo adjustments", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onOpenCollage, modifier = Modifier.testTag("photo_collage_btn")) {
+                Icon(Icons.Rounded.GridView, contentDescription = "Open photo collage maker", tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onOpenMagicEraser, modifier = Modifier.testTag("photo_magic_eraser_btn")) {
+                Icon(Icons.Rounded.AutoFixHigh, contentDescription = "Magic object eraser", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onOpenBatchExport, modifier = Modifier.testTag("photo_batch_export_btn")) {
+                Icon(Icons.Rounded.Collections, contentDescription = "Batch export multiple photos", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onCopyGrade, modifier = Modifier.testTag("photo_copy_look_btn")) {
+                Icon(Icons.Rounded.Palette, contentDescription = "Copy color look", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
+            }
+            if (hasCopiedGrade) {
+                IconButton(onClick = onPasteGrade, modifier = Modifier.testTag("photo_paste_look_btn")) {
+                    Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste color look", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+
         // Active Inspector Drawer
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -570,8 +603,8 @@ fun PhotoStudioScreen(
                         PhotoTool.CROP,
                         PhotoTool.TRANSFORM,
                         PhotoTool.CANVAS,
-                        PhotoTool.HSL -> 236.dp
-                        else -> 178.dp
+                        PhotoTool.HSL -> 192.dp
+                        else -> 150.dp
                     }
                 )
         ) {
@@ -853,8 +886,9 @@ fun PhotoStudioScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
+                .navigationBarsPadding()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
             PhotoTool.entries.forEach { tool ->

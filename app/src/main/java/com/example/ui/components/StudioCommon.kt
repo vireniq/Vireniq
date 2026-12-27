@@ -71,6 +71,22 @@ fun formatTimecode(ms: Long): String {
     return "%02d:%02d.%02d".format(mins, secs, centis)
 }
 
+/**
+ * Clean MX Player-style duration/position formatter: `MM:SS` for under an hour,
+ * or `H:MM:SS` for movies & long videos (no distracting centiseconds).
+ */
+fun formatPlayerTimecode(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L)) / 1000L
+    val hours = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hours > 0L) {
+        "%d:%02d:%02d".format(hours, mins, secs)
+    } else {
+        "%02d:%02d".format(mins, secs)
+    }
+}
+
 @Composable
 fun StudioSliderRow(
     label: String,

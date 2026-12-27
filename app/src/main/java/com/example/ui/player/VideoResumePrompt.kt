@@ -38,7 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.ui.components.formatTimecode
+import com.example.ui.components.formatPlayerTimecode
 import com.example.viewmodel.PendingResumePrompt
 
 @Composable
@@ -110,9 +110,9 @@ fun VideoResumePromptOverlay(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val timeLabel = if (prompt.durationMs > 0L) {
-                        "Left off at ${formatTimecode(prompt.positionMs)} of ${formatTimecode(prompt.durationMs)}"
+                        "Left off at ${formatPlayerTimecode(prompt.positionMs)} of ${formatPlayerTimecode(prompt.durationMs)}"
                     } else {
-                        "Left off at ${formatTimecode(prompt.positionMs)}"
+                        "Left off at ${formatPlayerTimecode(prompt.positionMs)}"
                     }
                     Text(
                         text = timeLabel,

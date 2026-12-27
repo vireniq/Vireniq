@@ -92,6 +92,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Timelapse
+import androidx.compose.material.icons.rounded.LocalFlorist
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
@@ -303,6 +304,16 @@ fun ProCameraScreen(
     var timerSec by remember { mutableIntStateOf(0) }
     var mirrorSelfie by remember { mutableStateOf(true) }
     var countdownValue by remember { mutableIntStateOf(0) }
+
+    // iOS 27 Frosted Glass UI State
+    var showIosControlsMenu by remember { mutableStateOf(false) }
+    var showIosTopCustomizer by remember { mutableStateOf(false) }
+    var pinnedTopControls by remember { mutableStateOf(DefaultTopPinnedControls) }
+    var livePhotoEnabled by remember { mutableStateOf(false) }
+    var macroModeEnabled by remember { mutableStateOf(false) }
+    var photoFormat by remember { mutableStateOf(PhotoCaptureFormat.HEIF) }
+    var photoResolutionMp by remember { mutableIntStateOf(24) }
+    var activeStyleName by remember { mutableStateOf("Standard") }
 
     // Teleprompter State
     var teleprompterEnabled by remember { mutableStateOf(false) }
@@ -1544,108 +1555,138 @@ fun ProCameraScreen(
             }
         }
 
-        // Top Control Bar: Tap-to-cycle FPS, Res, Ratio, Flash & Settings Gear
+        // Minimal iOS 27-style Top Control Bar (Long-press pill to pin up to 7 controls!)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(top = 4.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Tap-to-cycle pills
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CamPill(
-                        text = if (mode == CameraMode.SLOMO) (if (cameraSpecs.supports120FpsSlowMo) "120 FPS" else "60 FPS") else "$selectedFps FPS",
-                        active = selectedFps >= 60 || mode == CameraMode.SLOMO,
-                        testTag = "cam_fps_pill"
-                    ) {
-                        selectedFps = when (selectedFps) {
-                            24 -> 30
-                            30 -> 60
-                            else -> 24
-                        }
-                    }
-                    CamPill(
-                        text = selectedRes,
-                        active = selectedRes == "4K",
-                        testTag = "cam_res_pill"
-                    ) {
-                        selectedRes = if (selectedRes == "1080p") {
-                            if (cameraSpecs.supports4K) "4K" else {
-                                Toast.makeText(context, "Device caps video at 1080p", Toast.LENGTH_SHORT).show()
-                                "1080p"
-                            }
-                        } else "1080p"
-                    }
-                    CamPill(
-                        text = ratioLabel,
-                        active = false,
-                        testTag = "cam_ratio_pill"
-                    ) {
-                        ratioIdx = (ratioIdx + 1) % frameRatios.size
-                    }
-                    CamPill(
-                        text = if (stabilizationEnabled) "Stable" else "Std",
-                        active = stabilizationEnabled,
-                        testTag = "cam_stable_pill"
-                    ) {
-                        stabilizationEnabled = !stabilizationEnabled
-                        Toast.makeText(
-                            context,
-                            if (stabilizationEnabled) "Stabilization ON (EIS + OIS)" else "Stabilization OFF",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    IconButton(
-                        onClick = {
-                            flashTorchMode = when (flashTorchMode) {
-                                FlashTorchMode.OFF -> FlashTorchMode.AUTO
-                                FlashTorchMode.AUTO -> FlashTorchMode.TORCH
-                                FlashTorchMode.TORCH -> FlashTorchMode.OFF
-                            }
-                        },
-                        modifier = Modifier.testTag("cam_flash_btn")
-                    ) {
-                        Icon(
-                            imageVector = when (flashTorchMode) {
-                                FlashTorchMode.TORCH -> Icons.Rounded.FlashOn
-                                FlashTorchMode.AUTO -> Icons.Rounded.FlashAuto
-                                FlashTorchMode.OFF -> Icons.Rounded.FlashOff
-                            },
-                            contentDescription = "Cycle flash: Off, Auto Flash, Manual Torch On",
-                            tint = when (flashTorchMode) {
-                                FlashTorchMode.TORCH -> Color(0xFFFFD60A)
-                                FlashTorchMode.AUTO -> Color(0xFF26D0E3)
-                                FlashTorchMode.OFF -> Color.White
-                            },
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                    CamPill(
-                        text = if (exposureLocked) "AE-L" else "EV",
-                        active = showExposureSlider || exposureLocked || exposureIndex != 0,
-                        testTag = "cam_ev_pill"
-                    ) {
-                        showExposureSlider = !showExposureSlider
-                        lastTapInteractionMs = System.currentTimeMillis()
-                    }
-                }
-                IconButton(
-                    onClick = { showSettingsSheet = true },
-                    modifier = Modifier.testTag("cam_settings_btn")
-                ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Camera settings", tint = Color.White)
+            val evCurrentVal = exposureIndex * exposureStepEv
+            val toggleFlashAction: () -> Unit = {
+                flashTorchMode = when (flashTorchMode) {
+                    FlashTorchMode.OFF -> FlashTorchMode.AUTO
+                    FlashTorchMode.AUTO -> FlashTorchMode.TORCH
+                    FlashTorchMode.TORCH -> FlashTorchMode.OFF
                 }
             }
+            val cycleAspectAction: () -> Unit = {
+                ratioIdx = (ratioIdx + 1) % frameRatios.size
+            }
+            val cycleTimerAction: () -> Unit = {
+                timerSec = when (timerSec) {
+                    0 -> 3
+                    3 -> 5
+                    5 -> 10
+                    else -> 0
+                }
+            }
+            IosTopPinnedBar(
+                pinnedControls = pinnedTopControls,
+                flashStateLabel = flashTorchMode.name,
+                flashActive = flashTorchMode != FlashTorchMode.OFF,
+                liveEnabled = livePhotoEnabled,
+                aspectLabel = ratioLabel,
+                timerSec = timerSec,
+                evVal = evCurrentVal,
+                styleName = activeStyleName,
+                depthActive = isFocusActive,
+                nightActive = mode == CameraMode.NIGHT,
+                format = photoFormat,
+                resolutionMp = photoResolutionMp,
+                levelEnabled = levelEnabled,
+                gridEnabled = gridEnabled,
+                autoTrackEnabled = autoSubjectTracking,
+                onControlTap = { ctrl ->
+                    when (ctrl) {
+                        CamQuickControl.FLASH -> toggleFlashAction()
+                        CamQuickControl.LIVE -> livePhotoEnabled = !livePhotoEnabled
+                        CamQuickControl.ASPECT -> cycleAspectAction()
+                        CamQuickControl.TIMER -> cycleTimerAction()
+                        CamQuickControl.EXPOSURE -> {
+                            showExposureSlider = !showExposureSlider
+                            lastTapInteractionMs = System.currentTimeMillis()
+                        }
+                        CamQuickControl.STYLES -> showIosControlsMenu = true
+                        CamQuickControl.DEPTH -> {
+                            focusModeEnabled = !focusModeEnabled
+                            if (focusModeEnabled && mode != CameraMode.PORTRAIT && mode != CameraMode.CINEMATIC) {
+                                mode = CameraMode.PORTRAIT
+                            }
+                        }
+                        CamQuickControl.NIGHT -> mode = if (mode == CameraMode.NIGHT) CameraMode.PHOTO else CameraMode.NIGHT
+                        CamQuickControl.FORMAT -> showIosControlsMenu = true
+                        CamQuickControl.LEVEL -> levelEnabled = !levelEnabled
+                        CamQuickControl.GRID -> gridEnabled = !gridEnabled
+                        CamQuickControl.CENTER_STAGE -> autoSubjectTracking = !autoSubjectTracking
+                    }
+                },
+                onLongPressCustomize = {
+                    showIosControlsMenu = false
+                    showIosTopCustomizer = !showIosTopCustomizer
+                },
+                onOpenSettings = { showSettingsSheet = true }
+            )
+
+            // Video resolution/FPS mini pills ONLY shown in video modes so Photo stays razor-clean
+            if (mode == CameraMode.VIDEO || mode == CameraMode.CINEMATIC || mode == CameraMode.SLOMO || mode == CameraMode.TIMELAPSE) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CamPill(
+                            text = if (mode == CameraMode.SLOMO) (if (cameraSpecs.supports120FpsSlowMo) "120 FPS" else "60 FPS") else "$selectedFps FPS",
+                            active = selectedFps >= 60 || mode == CameraMode.SLOMO,
+                            testTag = "cam_fps_pill"
+                        ) {
+                            selectedFps = when (selectedFps) { 24 -> 30; 30 -> 60; else -> 24 }
+                        }
+                        CamPill(
+                            text = selectedRes,
+                            active = selectedRes == "4K",
+                            testTag = "cam_res_pill"
+                        ) {
+                            selectedRes = if (selectedRes == "1080p") {
+                                if (cameraSpecs.supports4K) "4K" else {
+                                    Toast.makeText(context, "Device caps video at 1080p", Toast.LENGTH_SHORT).show()
+                                    "1080p"
+                                }
+                            } else "1080p"
+                        }
+                        CamPill(
+                            text = if (stabilizationEnabled) "Action ON" else "Std",
+                            active = stabilizationEnabled,
+                            testTag = "cam_stable_pill"
+                        ) {
+                            stabilizationEnabled = !stabilizationEnabled
+                        }
+                    }
+                }
+            }
+
+            // Long-press Top Bar Customizer panel
+            IosTopBarCustomizer(
+                visible = showIosTopCustomizer,
+                pinned = pinnedTopControls,
+                onTogglePin = { ctrl ->
+                    pinnedTopControls = if (ctrl in pinnedTopControls) {
+                        if (pinnedTopControls.size > 1) pinnedTopControls - ctrl else pinnedTopControls
+                    } else {
+                        if (pinnedTopControls.size < 7) pinnedTopControls + ctrl else {
+                            Toast.makeText(context, "Up to 7 top controls pinned", Toast.LENGTH_SHORT).show()
+                            pinnedTopControls
+                        }
+                    }
+                },
+                onResetDefaults = { pinnedTopControls = DefaultTopPinnedControls },
+                onDone = { showIosTopCustomizer = false }
+            )
 
             // Status pills (Recording timer, Zoom badge, Hand Gesture, Cheese Voice, Dual note)
             Row(
@@ -1860,16 +1901,105 @@ fun ProCameraScreen(
             }
         }
 
-        // Bottom Studio Camera Deck
+        // Bottom iOS 27 Studio Camera Deck
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.58f))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f), Color.Black.copy(alpha = 0.92f))
+                    )
+                )
                 .padding(bottom = 14.dp, top = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Floating 3x3 Frosted Glass Controls Menu right above Shutter Deck
+            IosGlassControlsGrid(
+                visible = showIosControlsMenu,
+                flashLabel = flashTorchMode.name,
+                flashActive = flashTorchMode != FlashTorchMode.OFF,
+                liveEnabled = livePhotoEnabled,
+                aspectLabel = ratioLabel,
+                timerSec = timerSec,
+                evVal = exposureIndex * exposureStepEv,
+                styleName = activeStyleName,
+                depthActive = isFocusActive,
+                nightActive = mode == CameraMode.NIGHT,
+                format = photoFormat,
+                resolutionMp = photoResolutionMp,
+                onFlashClick = {
+                    flashTorchMode = when (flashTorchMode) {
+                        FlashTorchMode.OFF -> FlashTorchMode.AUTO
+                        FlashTorchMode.AUTO -> FlashTorchMode.TORCH
+                        FlashTorchMode.TORCH -> FlashTorchMode.OFF
+                    }
+                },
+                onLiveToggle = { livePhotoEnabled = !livePhotoEnabled },
+                onAspectCycle = { ratioIdx = (ratioIdx + 1) % frameRatios.size },
+                onTimerCycle = { timerSec = when (timerSec) { 0 -> 3; 3 -> 5; 5 -> 10; else -> 0 } },
+                onExposureToggle = {
+                    showIosControlsMenu = false
+                    showExposureSlider = true
+                    lastTapInteractionMs = System.currentTimeMillis()
+                },
+                onSelectStyle = { styleName, filterId ->
+                    activeStyleName = styleName
+                    selectedFilterId = filterId
+                },
+                onDepthToggle = {
+                    focusModeEnabled = !focusModeEnabled
+                    if (focusModeEnabled && mode != CameraMode.PORTRAIT && mode != CameraMode.CINEMATIC) {
+                        mode = CameraMode.PORTRAIT
+                    }
+                },
+                onNightToggle = {
+                    mode = if (mode == CameraMode.NIGHT) CameraMode.PHOTO else CameraMode.NIGHT
+                },
+                onFormatChange = { photoFormat = it },
+                onResolutionChange = { photoResolutionMp = it },
+                onOpenCustomizeTopBar = { showIosTopCustomizer = true },
+                onDismiss = { showIosControlsMenu = false }
+            )
+
+            // Macro Mode Flower Button row (iOS-style amber highlight when active!)
+            if (!useFrontCamera && !isRecording && !showIosControlsMenu) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp),
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (macroModeEnabled) IosAmber.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, if (macroModeEnabled) IosAmber else Color.White.copy(alpha = 0.22f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                macroModeEnabled = !macroModeEnabled
+                                if (macroModeEnabled) {
+                                    smoothZoomTo(0.5f.coerceAtLeast(hwMinZoom))
+                                    Toast.makeText(context, "Macro close-up mode ON", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    smoothZoomTo(1.0f)
+                                }
+                            }
+                            .testTag("cam_macro_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.LocalFlorist,
+                                contentDescription = "Toggle Macro mode",
+                                tint = if (macroModeEnabled) IosAmber else Color.White.copy(alpha = 0.8f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Clean iPhone-style Aperture / Depth Control in Portrait & Cinematic modes
             AnimatedVisibility(visible = (mode == CameraMode.PORTRAIT && !hardwareBokehActive) || mode == CameraMode.CINEMATIC) {
                 Row(
@@ -2180,7 +2310,7 @@ fun ProCameraScreen(
                     )
                 }
 
-                // Right Slot: While Recording -> Snap Photo button! Otherwise quick zoom/lens cycle
+                // Right Slot: While Recording -> Snap Photo button! Otherwise iOS 27 Glowing 4-Dot Controls Menu button
                 if (isRecording) {
                     Box(
                         modifier = Modifier
@@ -2199,24 +2329,24 @@ fun ProCameraScreen(
                         )
                     }
                 } else {
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.16f))
-                            .clickable {
-                                showZoomSlider = !showZoomSlider
-                            }
-                            .testTag("cam_zoom_toggle_btn"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            if (zoomRatio >= 10f) "${zoomRatio.toInt()}×" else "${"%.1f".format(zoomRatio)}×",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (zoomRatio > hwMaxZoom) Color(0xFF26D0E3) else Color.White
-                        )
-                    }
+                    val hasAnyExtraActive = flashTorchMode != FlashTorchMode.OFF ||
+                        livePhotoEnabled ||
+                        ratioIdx != 0 ||
+                        timerSec > 0 ||
+                        exposureIndex != 0 ||
+                        activeStyleName != "Standard" ||
+                        photoFormat == PhotoCaptureFormat.RAW ||
+                        photoResolutionMp == 48 ||
+                        macroModeEnabled ||
+                        mode == CameraMode.NIGHT
+                    IosGridMenuButton(
+                        hasActiveFeature = hasAnyExtraActive,
+                        isOpen = showIosControlsMenu,
+                        onClick = {
+                            showIosTopCustomizer = false
+                            showIosControlsMenu = !showIosControlsMenu
+                        }
+                    )
                 }
             }
         }

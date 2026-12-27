@@ -210,7 +210,7 @@ fun PipStageOverlay(
             .clip(shape)
             .border(
                 width = if (selected) 2.5.dp else pip.borderWidthDp.dp,
-                color = if (selected) Color(0xFF00F5FF) else borderCol,
+                color = if (selected) Color.White else borderCol,
                 shape = shape
             )
             .background(if (pip.chromaEnabled) Color(0xFF00A84F).copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.5f))
@@ -257,7 +257,8 @@ fun PipInspectorPanel(
     onSelectPip: (String?) -> Unit,
     onAddPip: (uri: Uri, isVideo: Boolean) -> Unit,
     onUpdatePip: (String, (PipOverlayItem) -> PipOverlayItem) -> Unit,
-    onRemovePip: (String) -> Unit
+    onRemovePip: (String) -> Unit,
+    onSwitchToMain: ((String) -> Unit)? = null
 ) {
     val photoPipPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -327,6 +328,15 @@ fun PipInspectorPanel(
         }
 
         if (selected != null) {
+            if (onSwitchToMain != null) {
+                OutlinedButton(
+                    onClick = { onSwitchToMain(selected.id) },
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth().testTag("pip_switch_to_main_btn")
+                ) {
+                    Text("Switch to Main Track", color = Color.White)
+                }
+            }
             Text("PiP Mask Shape", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(PipMaskShape.entries) { m ->
@@ -339,6 +349,9 @@ fun PipInspectorPanel(
                 }
             }
 
+            StudioSliderRow("Mask Feather", selected.maskFeather, 0f..1f, "${(selected.maskFeather * 100).roundToInt()}%", { v ->
+                onUpdatePip(selected.id) { it.copy(maskFeather = v) }
+            })
             StudioSliderRow("Size", selected.scale, 0.22f..0.90f, "${(selected.scale * 100).roundToInt()}%", { v ->
                 onUpdatePip(selected.id) { it.copy(scale = v) }
             })
@@ -468,6 +481,94 @@ fun VideoFxOverlay(fx: VideoFxPreset, intensity: Float, modifier: Modifier = Mod
                     drawRect(colors[i % colors.size].copy(alpha = 0.88f * a), Offset(x, y), Size(9f, 5f))
                 }
             }
+            VideoFxPreset.RGB_SPLIT -> {
+                val shift = (12f + 16f * t) * a
+                drawRect(Color(0xFFFF0055).copy(alpha = 0.22f * a), Offset(0f, 0f), Size(shift * 2.2f, h))
+                drawRect(Color(0xFF00F0FF).copy(alpha = 0.22f * a), Offset(w - shift * 2.2f, 0f), Size(shift * 2.2f, h))
+                drawRect(Color(0xFF00FF66).copy(alpha = 0.08f * a), Offset(0f, h * t), Size(w, 8f))
+            }
+            VideoFxPreset.TV_NOISE -> {
+                for (i in 0 until 95) {
+                    val x = ((i * 67 + (t * 800).toInt()) % 100) / 100f * w
+                    val y = ((i * 43 + (t * 600).toInt()) % 100) / 100f * h
+                    drawRect(Color.White.copy(alpha = 0.28f * a), Offset(x, y), Size(14f, 3f))
+                }
+            }
+            VideoFxPreset.STROBE -> {
+                val on = ((t * 8f).toInt() % 2) == 0
+                if (on) drawRect(Color.White.copy(alpha = 0.34f * a))
+                else drawRect(Color.Black.copy(alpha = 0.28f * a))
+            }
+            VideoFxPreset.FLICKER -> {
+                val fAlpha = (0.08f + kotlin.math.abs(kotlin.math.sin(t * 22f)) * 0.28f) * a
+                drawRect(Color.Black.copy(alpha = fAlpha))
+            }
+            VideoFxPreset.BASS_SHAKE -> {
+                val pulse = (1f - kotlin.math.abs(t - 0.5f) * 2f).coerceIn(0f, 1f)
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color.Transparent, Color(0xFFFF3D6E).copy(alpha = 0.32f * pulse * a)),
+                        center = Offset(w / 2f, h / 2f),
+                        radius = w * 0.7f
+                    )
+                )
+            }
+            VideoFxPreset.FADE_WHITE -> {
+                drawRect(Color.White.copy(alpha = (0.18f + 0.58f * t) * a))
+            }
+            VideoFxPreset.FADE_BLACK -> {
+                drawRect(Color.Black.copy(alpha = (0.2f + 0.65f * t) * a))
+            }
+            VideoFxPreset.MOSAIC_BLUR -> {
+                val cell = (18f + 16f * a).coerceAtLeast(12f)
+                var x = 0f
+                while (x < w) {
+                    var y = 0f
+                    while (y < h) {
+                        val tint = if (((x / cell).toInt() + (y / cell).toInt()) % 2 == 0) Color.White else Color.Black
+                        drawRect(tint.copy(alpha = 0.14f * a), Offset(x, y), Size(cell - 1f, cell - 1f))
+                        y += cell
+                    }
+                    x += cell
+                }
+            }
+            VideoFxPreset.BW_POP -> {
+                drawRect(Color.LightGray.copy(alpha = 0.22f * a))
+            }
+            VideoFxPreset.PRISM_BLUR -> {
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFF00F5FF).copy(alpha = 0.22f * a),
+                            Color.Transparent,
+                            Color(0xFFFF4081).copy(alpha = 0.22f * a),
+                            Color(0xFFFFD600).copy(alpha = 0.14f * a)
+                        ),
+                        start = Offset(w * t, 0f),
+                        end = Offset(w * (1f - t), h)
+                    )
+                )
+            }
+            VideoFxPreset.SOUL -> {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0xFF9C27B0).copy(alpha = 0.25f * t * a), Color.Transparent),
+                        center = Offset(w / 2f, h / 2f),
+                        radius = w * (0.4f + 0.4f * t)
+                    )
+                )
+            }
+            VideoFxPreset.WARP, VideoFxPreset.WHIRL, VideoFxPreset.TILT_X, VideoFxPreset.TILT_Y -> {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.35f * a)),
+                        center = Offset(w / 2f, h / 2f),
+                        radius = w * 0.65f
+                    )
+                )
+            }
+            VideoFxPreset.SLOW_ZOOM, VideoFxPreset.JUMP_ZOOM, VideoFxPreset.ZOOM_OUT,
+            VideoFxPreset.TREMBLE, VideoFxPreset.THRILL, VideoFxPreset.FLIP_FX,
             VideoFxPreset.SHAKE, VideoFxPreset.ZOOM_BEAT, VideoFxPreset.NONE -> Unit
         }
     }

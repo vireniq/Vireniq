@@ -191,6 +191,7 @@ private fun VreniqApp(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavRail = maxWidth >= 600.dp
             val isImmersivePlayer = activeTab == StudioTab.PLAYER || activeTab == StudioTab.AUDIO_PLAYER
+            val isFullScreenWorkspace = isImmersivePlayer || activeTab == StudioTab.VIDEO || activeTab == StudioTab.PHOTO
             val topTitle = when (activeTab) {
                 StudioTab.HOME -> "Vreniq Studio"
                 StudioTab.MEDIA_HUB -> "Media Hub"
@@ -209,7 +210,7 @@ private fun VreniqApp(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 topBar = {
-                    if (activeTab != StudioTab.CAMERA && !isImmersivePlayer) {
+                    if (activeTab != StudioTab.CAMERA && !isFullScreenWorkspace) {
                         VreniqTopBar(
                             themeMode = userPrefs.themeMode,
                             isSignedIn = currentUser != null,
@@ -224,7 +225,7 @@ private fun VreniqApp(
                     }
                 },
                 bottomBar = {
-                    if (!useNavRail && !isImmersivePlayer) {
+                    if (!useNavRail && !isFullScreenWorkspace) {
                         NavigationBar(
                             containerColor = MaterialTheme.colorScheme.surface,
                             windowInsets = WindowInsets.navigationBars
@@ -271,7 +272,7 @@ private fun VreniqApp(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    if (useNavRail && !isImmersivePlayer) {
+                    if (useNavRail && !isFullScreenWorkspace) {
                         NavigationRail(
                             containerColor = MaterialTheme.colorScheme.surface,
                             modifier = Modifier.fillMaxHeight()
@@ -426,7 +427,19 @@ private fun VreniqApp(
                                 onClipSpeed = { id, spd -> studioVm.updateClip(id) { it.copy(speed = spd) } },
                                 onClipReverseToggle = { id -> studioVm.updateClip(id) { it.copy(reversed = !it.reversed) } },
                                 onClipTransition = { id, t -> studioVm.setClipTransition(id, t) },
+                                onClipTransitionWithDuration = { id, t, dur -> studioVm.setClipTransition(id, t, dur) },
+                                onApplyTransitionAll = studioVm::applyTransitionToAll,
+                                onApplySpeedAll = studioVm::applySpeedToAll,
+                                onClipVolume = studioVm::setClipVolume,
+                                onToggleClipMute = studioVm::toggleClipMute,
+                                onToggleMuteAllClips = studioVm::toggleMuteAllClips,
+                                onClipOpacity = studioVm::setClipOpacity,
+                                onReplaceClipUri = studioVm::replaceClipUri,
+                                onSwapClip = studioVm::swapMainClip,
+                                onSwitchClipToPip = studioVm::switchClipToPip,
+                                onSwitchPipToMain = studioVm::switchPipToMainClip,
                                 onFilterSelect = { studioVm.setFilter(it) },
+                                onFilterStrength = studioVm::setFilterStrength,
                                 onAdjustChange = studioVm::updateAdjustments,
                                 onChromaChange = studioVm::updateChromaKey,
                                 onAspectRatio = studioVm::setAspectRatio,
@@ -471,6 +484,7 @@ private fun VreniqApp(
                                 onSpeedCurve = studioVm::setSpeedCurve,
                                 onVideoFx = studioVm::setVideoFx,
                                 onVideoFxIntensity = studioVm::setVideoFxIntensity,
+                                onUpdateClipAnimation = studioVm::updateClipAnimation,
                                 onAutoBeats = studioVm::autoDetectBeats,
                                 onClearBeats = studioVm::clearBeats,
                                 onHslChange = studioVm::updateHsl,
@@ -496,7 +510,12 @@ private fun VreniqApp(
                                 onOpenMusicTab = { studioVm.selectTab(StudioTab.MUSIC) },
                                 onRunAiEnhance = { studioVm.runAiQualityEnhance("video clip frame") },
                                 onGenerateAiCaption = studioVm::generateAiCaption,
-                                onExportClick = { showExportSheet = true }
+                                onUpdateExportConfig = studioVm::updateExportConfig,
+                                onSaveDraft = { studioVm.flushCurrentDraftNow() },
+                                onExportClick = { showExportSheet = true },
+                                onBack = {
+                                    studioVm.selectTab(StudioTab.HOME)
+                                }
                             )
 
                             StudioTab.CAMERA -> ProCameraScreen(
@@ -571,7 +590,11 @@ private fun VreniqApp(
                                 onPasteGrade = studioVm::pasteGradePreset,
                                 hasCopiedGrade = copiedGrade != null,
                                 onRunAiEnhance = { studioVm.runAiQualityEnhance("portrait or studio photo") },
-                                onExportClick = { showExportSheet = true }
+                                onExportClick = { showExportSheet = true },
+                                onBack = {
+                                    studioVm.flushCurrentDraftNow()
+                                    studioVm.selectTab(StudioTab.HOME)
+                                }
                             )
 
                             StudioTab.MUSIC -> MusicEditorScreen(

@@ -1,13 +1,18 @@
 package com.example.ui.player
 
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
+import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
@@ -15,6 +20,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.util.Rational
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.WindowManager
 import android.widget.Toast
@@ -56,28 +63,42 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -102,6 +123,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -134,10 +156,13 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.example.R
+import com.example.data.PlayerLoopMode
+import com.example.data.PlayerShortcut
 import com.example.data.VideoResumeMode
-import com.example.ui.components.formatTimecode
+import com.example.ui.components.formatPlayerTimecode
 import com.example.ui.theme.MonoTimecodeStyle
 import com.example.viewmodel.VideoPlayerSessionViewModel
 import kotlinx.coroutines.Dispatchers
@@ -176,16 +201,32 @@ private data class EmbeddedTrackInfo(
 )
 
 private suspend fun resolveDisplayTitle(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
+    val candidates = mutableListOf<String>()
+    val queryCols = arrayOf(
+        OpenableColumns.DISPLAY_NAME,
+        MediaStore.Video.Media.DISPLAY_NAME,
+        MediaStore.Video.Media.TITLE
+    )
     runCatching {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        context.contentResolver.query(uri, queryCols, null, null, null)?.use { c ->
             if (c.moveToFirst()) {
-                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (idx >= 0) c.getString(idx) else null
-            } else null
+                queryCols.forEach { col ->
+                    val idx = c.getColumnIndex(col)
+                    if (idx >= 0) {
+                        val v = c.getString(idx)?.trim()
+                        if (!v.isNullOrBlank()) candidates.add(v)
+                    }
+                }
+            }
         }
-    }.getOrNull()?.takeIf { it.isNotBlank() }
-        ?: uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Video" }
-        ?: "Video"
+    }
+    uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')?.trim()
+        ?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+    // Prefer any human-readable filename over bare numeric MediaStore IDs like "3694"
+    val best = candidates.firstOrNull { !it.all(Char::isDigit) && it.length > 1 }
+        ?: candidates.firstOrNull { !it.all(Char::isDigit) }
+        ?: candidates.firstOrNull()
+    best?.takeIf { it.isNotBlank() && !it.all(Char::isDigit) } ?: "Video"
 }
 
 @OptIn(UnstableApi::class)
@@ -206,6 +247,10 @@ fun ProVideoPlayerScreen(
 
     val session by sessionVm.session.collectAsStateWithLifecycle()
     val historyState by sessionVm.historyState.collectAsStateWithLifecycle()
+    val settings by sessionVm.playerSettings.collectAsStateWithLifecycle()
+    val accent = settings.accent.color
+    val latestSettings by rememberUpdatedState(settings)
+    val latestOnBack by rememberUpdatedState(onBack)
 
     val videoUri = session.videoUri
     val activeQueue = session.activeQueue
@@ -225,6 +270,14 @@ fun ProVideoPlayerScreen(
     val externalAudioUri = session.externalAudioUri
     val externalSubtitleUri = session.externalSubtitleUri
     val pendingResumePrompt = session.pendingResumePrompt
+    val inlineContinueBannerMs = session.inlineContinueBannerMs
+    val nightModeEnabled = session.nightModeEnabled
+    val mirrorH = session.mirrorH
+    val flipV = session.flipV
+    val loopMode = session.loopMode
+    val shuffleEnabled = session.shuffleEnabled
+    val backgroundPlayActive = session.backgroundPlayActive
+    val audioDelayMs = session.audioDelayMs
 
     var hasVideoPerm by remember { mutableStateOf(hasVideoReadPermission(context)) }
     val videoPermLauncher = rememberLauncherForActivityResult(
@@ -242,6 +295,8 @@ fun ProVideoPlayerScreen(
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var hasPreparedCurrentLoad by remember(session.loadRequestId, decoderMode) { mutableStateOf(false) }
     var lastHistoryWriteMs by remember { mutableLongStateOf(0L) }
+    var shortcutsExpanded by remember { mutableStateOf(false) }
+    var centerResizeFlash by remember { mutableStateOf<String?>(null) }
 
     // Gesture feedback HUD
     var gestureHudText by remember { mutableStateOf<String?>(null) }
@@ -249,12 +304,16 @@ fun ProVideoPlayerScreen(
     var gestureHudKind by remember { mutableStateOf("") }
     var doubleTapSide by remember { mutableStateOf<String?>(null) }
 
-    // Sheets
+    // Panels & Full Settings
     var showDecoderSheet by remember { mutableStateOf(false) }
     var showAudioSheet by remember { mutableStateOf(false) }
     var showSubtitleSheet by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
+    var showEqPanel by remember { mutableStateOf(false) }
+    var showQueuePanel by remember { mutableStateOf(false) }
+    var showFullSettings by remember { mutableStateOf(false) }
+    var showInfoDialog by remember { mutableStateOf(false) }
 
     var audioTracks by remember { mutableStateOf<List<EmbeddedTrackInfo>>(emptyList()) }
     var subtitleTracks by remember { mutableStateOf<List<EmbeddedTrackInfo>>(emptyList()) }
@@ -379,12 +438,81 @@ fun ProVideoPlayerScreen(
         le
     }
 
-    LaunchedEffect(audioBoostDb, loudnessEnhancer) {
+    LaunchedEffect(audioBoostDb, loudnessEnhancer, settings.volumeBoostEnabled) {
         runCatching {
             loudnessEnhancer?.apply {
-                enabled = audioBoostDb > 0.1f
+                enabled = settings.volumeBoostEnabled && audioBoostDb > 0.1f
                 setTargetGain((audioBoostDb * 100f).toInt().coerceIn(0, 1200))
             }
+        }
+    }
+
+    // Real Android 5-band Equalizer bound to ExoPlayer's audio session
+    val videoEqualizer = remember(exoPlayer) {
+        runCatching {
+            if (exoPlayer.audioSessionId != C.AUDIO_SESSION_ID_UNSET && exoPlayer.audioSessionId != 0) {
+                Equalizer(0, exoPlayer.audioSessionId)
+            } else null
+        }.getOrNull()
+    }
+    DisposableEffect(videoEqualizer) {
+        onDispose { runCatching { videoEqualizer?.release() } }
+    }
+    LaunchedEffect(videoEqualizer, settings.eqEnabled, settings.eqBandLevelsMb) {
+        runCatching {
+            videoEqualizer?.let { eq ->
+                eq.enabled = settings.eqEnabled
+                val maxBands = eq.numberOfBands.toInt()
+                val minMb = eq.bandLevelRange[0].toInt()
+                val maxMb = eq.bandLevelRange[1].toInt()
+                settings.eqBandLevelsMb.take(maxBands).forEachIndexed { idx, mb ->
+                    eq.setBandLevel(idx.toShort(), mb.coerceIn(minMb, maxMb).toShort())
+                }
+            }
+        }
+    }
+
+    // Pause automatically when headphones / Bluetooth disconnect
+    DisposableEffect(exoPlayer, settings.pauseOnHeadsetDisconnect) {
+        if (!settings.pauseOnHeadsetDisconnect) return@DisposableEffect onDispose {}
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && exoPlayer.isPlaying) {
+                    exoPlayer.pause()
+                    Toast.makeText(context, "Paused — audio device disconnected", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        runCatching {
+            context.registerReceiver(receiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        }
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+
+    // Apply Loop mode directly to ExoPlayer
+    LaunchedEffect(exoPlayer, loopMode) {
+        exoPlayer.repeatMode = when (loopMode) {
+            PlayerLoopMode.NONE -> Player.REPEAT_MODE_OFF
+            PlayerLoopMode.ONE -> Player.REPEAT_MODE_ONE
+            PlayerLoopMode.ALL -> Player.REPEAT_MODE_ALL
+        }
+    }
+
+    // Auto-dismiss inline MX Continue / START OVER banner after 6.5s
+    LaunchedEffect(inlineContinueBannerMs) {
+        if (inlineContinueBannerMs != null) {
+            delay(6500L)
+            sessionVm.dismissInlineContinueBanner()
+        }
+    }
+
+    // Auto-clear bold center Resize mode text ("STRETCH", "CROP", "FIT TO SCREEN")
+    LaunchedEffect(centerResizeFlash) {
+        if (centerResizeFlash != null) {
+            delay(950L)
+            centerResizeFlash = null
         }
     }
 
@@ -471,6 +599,9 @@ fun ProVideoPlayerScreen(
                 } else if (playbackState == Player.STATE_ENDED) {
                     val dur = exoPlayer.duration.coerceAtLeast(durationMs)
                     sessionVm.onVideoEnded(dur)
+                    if (latestSettings.autoBackToListOnEnd && sessionVm.session.value.loopMode == PlayerLoopMode.NONE) {
+                        latestOnBack()
+                    }
                 }
             }
 
@@ -479,7 +610,7 @@ fun ProVideoPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (decoderMode == PlayerDecoderMode.HW) {
+                if (decoderMode == PlayerDecoderMode.HW && latestSettings.autoFallbackHwPlus) {
                     Toast.makeText(context, "HW decode stalled — switching to HW+ fallback!", Toast.LENGTH_SHORT).show()
                     sessionVm.setDecoderMode(
                         mode = PlayerDecoderMode.HW_PLUS,
@@ -553,7 +684,7 @@ fun ProVideoPlayerScreen(
             exoPlayer.seekTo(initialTargetPos)
             positionMs = initialTargetPos
             if (initialAutoPlay && historyState.resumeMode == VideoResumeMode.ALWAYS_RESUME && initialTargetPos >= 3_000L) {
-                showHud("Resumed from ${formatTimecode(initialTargetPos)}", kind = "seek")
+                showHud("Resumed from ${formatPlayerTimecode(initialTargetPos)}", kind = "seek")
             }
         }
         exoPlayer.playWhenReady = initialAutoPlay
@@ -613,8 +744,8 @@ fun ProVideoPlayerScreen(
     }
 
     // Auto-hide controls while playing
-    LaunchedEffect(controlsVisible, isPlaying, isLocked, pendingResumePrompt, showAudioSheet, showSubtitleSheet, showDecoderSheet, showMoreSheet, showSpeedSheet) {
-        val anySheet = showAudioSheet || showSubtitleSheet || showDecoderSheet || showMoreSheet || showSpeedSheet
+    LaunchedEffect(controlsVisible, isPlaying, isLocked, pendingResumePrompt, showAudioSheet, showSubtitleSheet, showDecoderSheet, showMoreSheet, showSpeedSheet, showEqPanel, showQueuePanel, showFullSettings) {
+        val anySheet = showAudioSheet || showSubtitleSheet || showDecoderSheet || showMoreSheet || showSpeedSheet || showEqPanel || showQueuePanel || showFullSettings
         if (controlsVisible && isPlaying && !isLocked && pendingResumePrompt == null && !anySheet) {
             delay(4200L)
             controlsVisible = false
@@ -625,7 +756,37 @@ fun ProVideoPlayerScreen(
         val nextIdx = (PlayerResizeMode.entries.indexOf(resizeMode) + 1) % PlayerResizeMode.entries.size
         val next = PlayerResizeMode.entries[nextIdx]
         sessionVm.setResizeMode(next)
-        showHud("Screen: ${next.label}", kind = "resize")
+        centerResizeFlash = when (next) {
+            PlayerResizeMode.FIT -> "FIT TO SCREEN"
+            PlayerResizeMode.STRETCH -> "STRETCH"
+            PlayerResizeMode.CROP -> "CROP"
+            PlayerResizeMode.RATIO_16_9 -> "16 : 9"
+            PlayerResizeMode.ORIGINAL -> "100%"
+        }
+    }
+
+    fun enterPipModeNow() {
+        val act = activity ?: return
+        if (!settings.pipEnabled) {
+            Toast.makeText(context, "Enable PiP in Player Settings first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val fmt = exoPlayer.videoFormat
+                val w = (fmt?.width ?: 16).coerceAtLeast(1)
+                val h = (fmt?.height ?: 9).coerceAtLeast(1)
+                val safeRatio = (w.toFloat() / h.toFloat()).coerceIn(0.45f, 2.3f)
+                val rat = if (safeRatio >= 1f) Rational((safeRatio * 100).toInt(), 100) else Rational(100, ((1f / safeRatio) * 100).toInt())
+                val params = PictureInPictureParams.Builder().setAspectRatio(rat).build()
+                controlsVisible = false
+                act.enterPictureInPictureMode(params)
+            }.onFailure {
+                Toast.makeText(context, "PiP mode unavailable on this device", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, "PiP requires Android 8.0+", Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun toggleOrientation() {
@@ -685,9 +846,11 @@ fun ProVideoPlayerScreen(
         }
     }
 
-    val titleText = session.videoTitle.ifBlank {
-        videoUri?.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Video" } ?: "Vreniq Player"
-    }
+    val titleText = session.videoTitle
+        .takeIf { it.isNotBlank() && !it.all(Char::isDigit) }
+        ?: videoUri?.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
+            ?.takeIf { it.isNotBlank() && !it.all(Char::isDigit) }
+        ?: if (videoUri != null) "Video" else "Vreniq Player"
 
     Box(
         modifier = modifier
@@ -728,6 +891,23 @@ fun ProVideoPlayerScreen(
                         folderName = folder
                     )
                 },
+                onPlayVideoFromStart = { uri, queue, idx, title, folder ->
+                    sessionVm.openVideoFromStart(
+                        uri = uri,
+                        queue = queue,
+                        queueIndex = idx,
+                        openedFromBrowser = true,
+                        title = title,
+                        folderName = folder
+                    )
+                },
+                onEditInVideoStudio = onEditInVideoStudio,
+                onRemoveFromHistory = { uriStr ->
+                    sessionVm.removeFromHistory(uriStr)
+                    Toast.makeText(context, "Removed from watch history", Toast.LENGTH_SHORT).show()
+                },
+                settings = settings,
+                onOpenSettings = { showFullSettings = true },
                 onBack = onBack
             )
         } else {
@@ -749,14 +929,39 @@ fun ProVideoPlayerScreen(
                 update = { view ->
                     if (view.player !== exoPlayer) view.player = exoPlayer
                     view.resizeMode = resizeMode.media3Mode
+                    view.subtitleView?.let { sv ->
+                        sv.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, settings.subtitleSizeSp)
+                        val fgColor = (settings.subtitleColorHex or 0xFF000000L).toInt()
+                        val bgColor = if (settings.subtitleBgEnabled) android.graphics.Color.argb(175, 0, 0, 0) else android.graphics.Color.TRANSPARENT
+                        val edgeType = if (settings.subtitleBgEnabled) CaptionStyleCompat.EDGE_TYPE_NONE else CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+                        sv.setStyle(
+                            CaptionStyleCompat(
+                                fgColor,
+                                bgColor,
+                                android.graphics.Color.TRANSPARENT,
+                                edgeType,
+                                android.graphics.Color.BLACK,
+                                null
+                            )
+                        )
+                    }
                 },
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = zoomScale
-                        scaleY = zoomScale
+                        scaleX = zoomScale * (if (mirrorH) -1f else 1f)
+                        scaleY = zoomScale * (if (flipV) -1f else 1f)
                     }
             )
+
+            // Night Mode Warm Dimmed Filter Overlay
+            if (nightModeEnabled) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0x7A140B00))
+                )
+            }
 
             // Gesture surface overlay (disabled while locked or resume prompt is active)
             if (!isLocked && pendingResumePrompt == null) {
@@ -768,18 +973,20 @@ fun ProVideoPlayerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(Unit) {
+                        .pointerInput(settings.doubleTapSeekSec) {
                             detectTapGestures(
                                 onTap = { controlsVisible = !controlsVisible },
                                 onDoubleTap = { offset ->
+                                    val seekMs = settings.doubleTapSeekSec * 1000L
                                     if (offset.x < size.width / 2f) {
-                                        exoPlayer.seekBack()
+                                        exoPlayer.seekTo((exoPlayer.currentPosition - seekMs).coerceAtLeast(0L))
                                         doubleTapSide = "LEFT"
-                                        showHud("-10s", kind = "seek")
+                                        showHud("-${settings.doubleTapSeekSec}s", kind = "seek")
                                     } else {
-                                        exoPlayer.seekForward()
+                                        val target = if (durationMs > 0L) (exoPlayer.currentPosition + seekMs).coerceAtMost(durationMs) else exoPlayer.currentPosition + seekMs
+                                        exoPlayer.seekTo(target)
                                         doubleTapSide = "RIGHT"
-                                        showHud("+10s", kind = "seek")
+                                        showHud("+${settings.doubleTapSeekSec}s", kind = "seek")
                                     }
                                 },
                                 onLongPress = {
@@ -808,7 +1015,7 @@ fun ProVideoPlayerScreen(
                                         val target = (startSeekPos + deltaMs).coerceIn(0L, durationMs)
                                         val sign = if (deltaMs >= 0) "+" else "-"
                                         val absSec = kotlin.math.abs(deltaMs) / 1000L
-                                        showHud("${formatTimecode(target)}  ($sign${absSec}s)", target.toFloat() / durationMs, "seek")
+                                        showHud("${formatPlayerTimecode(target)}  ($sign${absSec}s)", target.toFloat() / durationMs, "seek")
                                     }
                                 },
                                 onDragEnd = {
@@ -906,8 +1113,8 @@ fun ProVideoPlayerScreen(
             ) {
                 Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.65f)) {
                     Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Rounded.Replay10, null, tint = Color(0xFF00C2FF), modifier = Modifier.size(34.dp))
-                        Text("-10s", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        Icon(Icons.Rounded.Replay10, null, tint = accent, modifier = Modifier.size(34.dp))
+                        Text("-${settings.doubleTapSeekSec}s", color = Color.White, style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
@@ -918,8 +1125,8 @@ fun ProVideoPlayerScreen(
             ) {
                 Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.65f)) {
                     Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Rounded.Forward10, null, tint = Color(0xFF00C2FF), modifier = Modifier.size(34.dp))
-                        Text("+10s", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        Icon(Icons.Rounded.Forward10, null, tint = accent, modifier = Modifier.size(34.dp))
+                        Text("+${settings.doubleTapSeekSec}s", color = Color.White, style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
@@ -946,7 +1153,7 @@ fun ProVideoPlayerScreen(
                     icon = Icons.AutoMirrored.Rounded.VolumeUp,
                     progress = gestureHudProgress.coerceIn(0f, 1f),
                     percentText = "${(gestureHudProgress.coerceIn(0f, 1f) * 100).toInt()}%",
-                    accentColor = Color(0xFF00C2FF)
+                    accentColor = accent
                 )
             }
 
@@ -971,12 +1178,12 @@ fun ProVideoPlayerScreen(
                             "resize" -> Icons.Rounded.AspectRatio
                             else -> Icons.Rounded.PlayArrow
                         }
-                        Icon(icon, null, tint = Color(0xFF00C2FF), modifier = Modifier.size(26.dp))
+                        Icon(icon, null, tint = accent, modifier = Modifier.size(26.dp))
                         Text(gestureHudText.orEmpty(), color = Color.White, style = MaterialTheme.typography.titleMedium)
                         if (gestureHudProgress in 0f..1f) {
                             LinearProgressIndicator(
                                 progress = { gestureHudProgress },
-                                color = Color(0xFF00C2FF),
+                                color = accent,
                                 trackColor = Color.White.copy(alpha = 0.22f),
                                 modifier = Modifier.width(130.dp).height(4.dp).clip(RoundedCornerShape(4.dp))
                             )
@@ -990,7 +1197,7 @@ fun ProVideoPlayerScreen(
                 Surface(
                     shape = RoundedCornerShape(99.dp),
                     color = Color.Black.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, Color(0xFF00C2FF)),
+                    border = BorderStroke(1.dp, accent),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
@@ -1005,7 +1212,7 @@ fun ProVideoPlayerScreen(
                 ) {
                     Text(
                         "${"%.1f".format(zoomScale)}× • Reset",
-                        color = Color(0xFF80F0FF),
+                        color = accent,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1023,10 +1230,10 @@ fun ProVideoPlayerScreen(
                     Surface(
                         shape = CircleShape,
                         color = Color.Black.copy(alpha = 0.72f),
-                        border = BorderStroke(1.5.dp, Color(0xFF00C2FF))
+                        border = BorderStroke(1.5.dp, accent)
                     ) {
                         IconButton(onClick = { isLocked = false; controlsVisible = true }) {
-                            Icon(Icons.Rounded.LockOpen, "Unlock screen", tint = Color(0xFF00C2FF))
+                            Icon(Icons.Rounded.LockOpen, "Unlock screen", tint = accent)
                         }
                     }
                 }
@@ -1038,70 +1245,190 @@ fun ProVideoPlayerScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        // Top bar
-                        Row(
+                        // Top bar + Floating MX Quick Shortcuts Row
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent)))
+                                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.88f), Color.Transparent)))
                                 .statusBarsPadding()
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                                .align(Alignment.TopCenter),
-                            verticalAlignment = Alignment.CenterVertically
+                                .align(Alignment.TopCenter)
                         ) {
-                            IconButton(
-                                onClick = ::handleBackFromVideo,
-                                modifier = Modifier.testTag("mx_back_btn")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
-                            }
-                            Text(
-                                titleText,
-                                color = Color.White,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (onOpenMediaHub != null) {
                                 IconButton(
-                                    onClick = {
-                                        saveNow()
-                                        onOpenMediaHub()
-                                    },
-                                    modifier = Modifier.testTag("mx_open_gallery_hub_btn")
+                                    onClick = ::handleBackFromVideo,
+                                    modifier = Modifier.testTag("mx_back_btn")
                                 ) {
-                                    Icon(Icons.Rounded.PhotoLibrary, "Open Gallery & Media Hub", tint = Color(0xFF00E5FF))
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
+                                }
+                                Text(
+                                    titleText,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = accent.copy(alpha = 0.22f),
+                                    border = BorderStroke(1.dp, accent),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showDecoderSheet = true }
+                                        .testTag("mx_decoder_pill")
+                                ) {
+                                    Text(
+                                        decoderMode.badge,
+                                        color = accent,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                                IconButton(onClick = { showAudioSheet = true }, modifier = Modifier.testTag("mx_audio_track_btn")) {
+                                    Icon(Icons.Rounded.Audiotrack, "Audio tracks", tint = Color.White)
+                                }
+                                IconButton(onClick = { showSubtitleSheet = true }, modifier = Modifier.testTag("mx_subtitle_btn")) {
+                                    Icon(Icons.Rounded.Subtitles, "Subtitles", tint = Color.White)
+                                }
+                                IconButton(onClick = { showMoreSheet = true }, modifier = Modifier.testTag("mx_more_btn")) {
+                                    Icon(Icons.Rounded.MoreVert, "More options", tint = Color.White)
                                 }
                             }
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFF00C2FF).copy(alpha = 0.22f),
-                                border = BorderStroke(1.dp, Color(0xFF00C2FF)),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { showDecoderSheet = true }
-                                    .testTag("mx_decoder_pill")
-                            ) {
-                                Text(
-                                    decoderMode.badge,
-                                    color = Color(0xFF00E5FF),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+
+                            // MX Player Floating Quick Shortcuts Bar (00:06, 00:27, 00:58)
+                            if (settings.showShortcutsBar) {
+                                val orderedShortcuts = PlayerShortcut.entries.filter { settings.enabledShortcuts.contains(it) }
+                                val visibleList = if (shortcutsExpanded) orderedShortcuts else orderedShortcuts.take(6)
+                                LazyRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    items(visibleList) { sc ->
+                                        val (icon, active, onTap) = when (sc) {
+                                            PlayerShortcut.SPEED -> Triple(Icons.Rounded.Speed, showSpeedSheet || playbackSpeed != 1f) { showSpeedSheet = !showSpeedSheet }
+                                            PlayerShortcut.BG_PLAY -> Triple(Icons.Rounded.Headphones, backgroundPlayActive) {
+                                                sessionVm.toggleBackgroundPlay()
+                                                Toast.makeText(
+                                                    context,
+                                                    if (!backgroundPlayActive) "Background playback enabled" else "Background playback off",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                            PlayerShortcut.LOOP -> Triple(
+                                                if (loopMode == PlayerLoopMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                                loopMode != PlayerLoopMode.NONE
+                                            ) {
+                                                sessionVm.cycleLoopMode()
+                                                showHud("Loop: ${when (loopMode) { PlayerLoopMode.NONE -> "One"; PlayerLoopMode.ONE -> "All"; PlayerLoopMode.ALL -> "Off" }}", kind = "resize")
+                                            }
+                                            PlayerShortcut.MUTE -> Triple(
+                                                if (audioDisabled) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                                audioDisabled
+                                            ) {
+                                                val next = !audioDisabled
+                                                sessionVm.setAudioDisabled(next)
+                                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, next).build()
+                                                showHud(if (next) "Muted" else "Unmuted", kind = "volume")
+                                            }
+                                            PlayerShortcut.ROTATE -> Triple(Icons.Rounded.ScreenRotation, false) { toggleOrientation() }
+                                            PlayerShortcut.NIGHT_MODE -> Triple(Icons.Rounded.DarkMode, nightModeEnabled) {
+                                                sessionVm.toggleNightMode()
+                                                showHud(if (!nightModeEnabled) "Night Mode ON" else "Night Mode OFF", kind = "brightness")
+                                            }
+                                            PlayerShortcut.SNAPSHOT -> Triple(Icons.Rounded.CameraAlt, false) { takeSnapshot() }
+                                            PlayerShortcut.EQUALIZER -> Triple(Icons.Rounded.Equalizer, settings.eqEnabled) { showEqPanel = true }
+                                            PlayerShortcut.AB_REPEAT -> Triple(Icons.Rounded.Repeat, loopAMs >= 0L) {
+                                                when {
+                                                    loopAMs < 0L -> {
+                                                        sessionVm.setLoopPoints(positionMs, -1L)
+                                                        showHud("Loop A: ${formatPlayerTimecode(positionMs)}", kind = "seek")
+                                                    }
+                                                    loopBMs < 0L && positionMs > loopAMs -> {
+                                                        sessionVm.setLoopPoints(loopAMs, positionMs)
+                                                        showHud("Loop A–B Set", kind = "seek")
+                                                    }
+                                                    else -> {
+                                                        sessionVm.setLoopPoints(-1L, -1L)
+                                                        showHud("Loop A–B Cleared", kind = "seek")
+                                                    }
+                                                }
+                                            }
+                                            PlayerShortcut.SLEEP_TIMER -> Triple(Icons.Rounded.Bedtime, sleepDeadlineMs > 0L) {
+                                                val nextMin = when (sleepTimerMinutes) { 0 -> 15; 15 -> 30; 30 -> 60; else -> 0 }
+                                                sessionVm.setSleepTimer(nextMin, if (nextMin > 0) System.currentTimeMillis() + nextMin * 60_000L else 0L)
+                                                showHud(if (nextMin == 0) "Sleep Timer Off" else "Sleep: ${nextMin}m", kind = "speed")
+                                            }
+                                            PlayerShortcut.MIRROR_H -> Triple(Icons.Rounded.Flip, mirrorH) {
+                                                sessionVm.toggleMirrorH()
+                                                showHud(if (!mirrorH) "Mirror ON" else "Mirror OFF", kind = "resize")
+                                            }
+                                            PlayerShortcut.FLIP_V -> Triple(Icons.Rounded.ScreenRotation, flipV) {
+                                                sessionVm.toggleFlipV()
+                                                showHud(if (!flipV) "Flip V ON" else "Flip V OFF", kind = "resize")
+                                            }
+                                            PlayerShortcut.SHUFFLE -> Triple(Icons.Rounded.Shuffle, shuffleEnabled) {
+                                                sessionVm.toggleShuffle()
+                                                showHud(if (!shuffleEnabled) "Shuffle ON" else "Shuffle OFF", kind = "speed")
+                                            }
+                                            PlayerShortcut.PIP -> Triple(Icons.Rounded.PictureInPictureAlt, false) { enterPipModeNow() }
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (active) accent.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.48f),
+                                            border = BorderStroke(1.dp, if (active) accent else Color.White.copy(alpha = 0.2f)),
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .clickable(onClick = onTap)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(icon, sc.label, tint = if (active) accent else Color.White, modifier = Modifier.size(17.dp))
+                                            }
+                                        }
+                                    }
+                                    if (orderedShortcuts.size > 6) {
+                                        item {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color.Black.copy(alpha = 0.48f),
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { shortcutsExpanded = !shortcutsExpanded }
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = if (shortcutsExpanded) Icons.Rounded.ChevronLeft else Icons.Rounded.ChevronRight,
+                                                        contentDescription = "Expand shortcuts",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Inline Speed Slider Bar right beneath shortcuts (00:41–00:46)
+                            AnimatedVisibility(visible = showSpeedSheet) {
+                                InlineSpeedSliderBar(
+                                    speed = playbackSpeed,
+                                    accent = accent,
+                                    onSpeedChange = { sessionVm.setPlaybackSpeed(it.coerceIn(0.25f, 4f)) },
+                                    onClose = { showSpeedSheet = false },
+                                    modifier = Modifier.padding(top = 6.dp)
                                 )
-                            }
-                            IconButton(onClick = { showAudioSheet = true }, modifier = Modifier.testTag("mx_audio_track_btn")) {
-                                Icon(Icons.Rounded.Audiotrack, "Audio tracks", tint = Color.White)
-                            }
-                            IconButton(onClick = { showSubtitleSheet = true }, modifier = Modifier.testTag("mx_subtitle_btn")) {
-                                Icon(Icons.Rounded.Subtitles, "Subtitles", tint = Color.White)
-                            }
-                            IconButton(onClick = { showSpeedSheet = true }, modifier = Modifier.testTag("mx_speed_btn")) {
-                                Icon(Icons.Rounded.Speed, "Playback speed", tint = Color.White)
-                            }
-                            IconButton(onClick = { showMoreSheet = true }, modifier = Modifier.testTag("mx_more_btn")) {
-                                Icon(Icons.Rounded.MoreVert, "More options", tint = Color.White)
                             }
                         }
 
@@ -1118,24 +1445,64 @@ fun ProVideoPlayerScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(formatTimecode(positionMs), color = Color.White, style = MonoTimecodeStyle)
+                                Text(
+                                    text = formatPlayerTimecode(positionMs),
+                                    color = Color.White,
+                                    style = MonoTimecodeStyle,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                val sliderValue = if (durationMs > 0L) positionMs.toFloat().coerceIn(0f, durationMs.toFloat()) else 0f
+                                val sliderMax = durationMs.coerceAtLeast(1L).toFloat()
                                 Slider(
-                                    value = if (durationMs > 0L) positionMs.toFloat().coerceIn(0f, durationMs.toFloat()) else 0f,
+                                    value = sliderValue,
                                     onValueChange = { v ->
                                         positionMs = v.toLong()
                                         exoPlayer.seekTo(v.toLong())
                                     },
-                                    valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = Color(0xFF00C2FF),
-                                        activeTrackColor = Color(0xFF00C2FF),
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.30f)
-                                    ),
-                                    modifier = Modifier.weight(1f).testTag("mx_seek_slider")
+                                    valueRange = 0f..sliderMax,
+                                    thumb = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clip(CircleShape)
+                                                .background(accent)
+                                        )
+                                    },
+                                    track = { sliderState ->
+                                        val frac = ((sliderState.value - sliderState.valueRange.start) /
+                                            (sliderState.valueRange.endInclusive - sliderState.valueRange.start).coerceAtLeast(1f))
+                                            .coerceIn(0f, 1f)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .background(Color.White.copy(alpha = 0.28f))
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(frac)
+                                                    .fillMaxHeight()
+                                                    .clip(RoundedCornerShape(99.dp))
+                                                    .background(accent)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(28.dp)
+                                        .testTag("mx_seek_slider")
                                 )
-                                Text(formatTimecode(durationMs), color = Color.White.copy(alpha = 0.85f), style = MonoTimecodeStyle)
+                                Text(
+                                    text = formatPlayerTimecode(durationMs),
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    style = MonoTimecodeStyle,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
 
                             Row(
@@ -1162,15 +1529,19 @@ fun ProVideoPlayerScreen(
                                     Spacer(Modifier.width(4.dp))
                                 }
                                 IconButton(
-                                    onClick = { exoPlayer.seekBack(); showHud("-10s", kind = "seek") },
+                                    onClick = {
+                                        val seekMs = settings.doubleTapSeekSec * 1000L
+                                        exoPlayer.seekTo((exoPlayer.currentPosition - seekMs).coerceAtLeast(0L))
+                                        showHud("-${settings.doubleTapSeekSec}s", kind = "seek")
+                                    },
                                     modifier = Modifier.testTag("mx_rewind_10_btn")
                                 ) {
-                                    Icon(Icons.Rounded.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                                    Icon(Icons.Rounded.Replay10, "Back ${settings.doubleTapSeekSec} seconds", tint = Color.White, modifier = Modifier.size(30.dp))
                                 }
                                 Spacer(Modifier.width(12.dp))
                                 Surface(
                                     shape = CircleShape,
-                                    color = Color(0xFF00C2FF),
+                                    color = accent,
                                     modifier = Modifier.size(56.dp)
                                 ) {
                                     IconButton(
@@ -1187,10 +1558,15 @@ fun ProVideoPlayerScreen(
                                 }
                                 Spacer(Modifier.width(12.dp))
                                 IconButton(
-                                    onClick = { exoPlayer.seekForward(); showHud("+10s", kind = "seek") },
+                                    onClick = {
+                                        val seekMs = settings.doubleTapSeekSec * 1000L
+                                        val target = if (durationMs > 0L) (exoPlayer.currentPosition + seekMs).coerceAtMost(durationMs) else exoPlayer.currentPosition + seekMs
+                                        exoPlayer.seekTo(target)
+                                        showHud("+${settings.doubleTapSeekSec}s", kind = "seek")
+                                    },
                                     modifier = Modifier.testTag("mx_forward_10_btn")
                                 ) {
-                                    Icon(Icons.Rounded.Forward10, "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+                                    Icon(Icons.Rounded.Forward10, "Forward ${settings.doubleTapSeekSec} seconds", tint = Color.White, modifier = Modifier.size(30.dp))
                                 }
                                 if (activeQueue.size > 1 && activeQueueIdx >= 0) {
                                     Spacer(Modifier.width(4.dp))
@@ -1228,8 +1604,8 @@ fun ProVideoPlayerScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = if (resizeMode == PlayerResizeMode.STRETCH) Color(0xFF00C2FF).copy(alpha = 0.25f) else Color.White.copy(alpha = 0.14f),
-                                        border = BorderStroke(1.dp, if (resizeMode == PlayerResizeMode.STRETCH) Color(0xFF00C2FF) else Color.White.copy(alpha = 0.3f)),
+                                        color = if (resizeMode == PlayerResizeMode.STRETCH) accent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, if (resizeMode == PlayerResizeMode.STRETCH) accent else Color.White.copy(alpha = 0.3f)),
                                         modifier = Modifier
                                             .minimumInteractiveComponentSize()
                                             .clip(RoundedCornerShape(10.dp))
@@ -1257,12 +1633,12 @@ fun ProVideoPlayerScreen(
                             val showBadges = playbackSpeed != 1f || loopAMs >= 0L || audioBoostDb > 0.1f || sleepDeadlineMs > 0L
                             if (showBadges) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (playbackSpeed != 1f) StatusBadge("${"%.2f".format(playbackSpeed)}×")
-                                    if (audioBoostDb > 0.1f) StatusBadge("Boost +${audioBoostDb.toInt()}dB")
-                                    if (loopAMs >= 0L) StatusBadge(if (loopBMs > loopAMs) "Loop A–B" else "A: ${formatTimecode(loopAMs)}")
+                                    if (playbackSpeed != 1f) StatusBadge("${"%.2f".format(playbackSpeed)}×", accent)
+                                    if (audioBoostDb > 0.1f) StatusBadge("Boost +${audioBoostDb.toInt()}dB", accent)
+                                    if (loopAMs >= 0L) StatusBadge(if (loopBMs > loopAMs) "Loop A–B" else "A: ${formatPlayerTimecode(loopAMs)}", accent)
                                     if (sleepDeadlineMs > 0L) {
                                         val remMin = ((sleepDeadlineMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
-                                        StatusBadge("Sleep ${remMin}m")
+                                        StatusBadge("Sleep ${remMin}m", accent)
                                     }
                                 }
                             }
@@ -1271,7 +1647,73 @@ fun ProVideoPlayerScreen(
                 }
             }
 
-            // MX Player-style "Continue Watching / Start Over" Prompt Overlay
+            // Bold MX Center Resize Mode Label ("STRETCH", "CROP", "FIT TO SCREEN", "100%")
+            AnimatedVisibility(
+                visible = centerResizeFlash != null,
+                enter = fadeIn(), exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Text(
+                    text = centerResizeFlash.orEmpty(),
+                    color = Color.White,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            // MX Player Inline "Continue from where you stopped.  START OVER" Banner (00:05)
+            AnimatedVisibility(
+                visible = inlineContinueBannerMs != null && pendingResumePrompt == null,
+                enter = fadeIn(), exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, bottom = if (controlsVisible) 118.dp else 22.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xE010141C),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Dismiss",
+                            tint = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { sessionVm.dismissInlineContinueBanner() }
+                        )
+                        Text(
+                            text = "Continue from where you stopped.",
+                            color = Color.White.copy(alpha = 0.9f),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Text(
+                            text = "START OVER",
+                            color = accent,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    sessionVm.dismissInlineContinueBanner()
+                                    exoPlayer.seekTo(0L)
+                                    positionMs = 0L
+                                    videoUri?.let { sessionVm.historyStore.resetProgress(it) }
+                                    showHud("Starting from 00:00", kind = "seek")
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            // MX Player-style "Continue Watching / Start Over" Prompt Overlay (for ASK mode)
             pendingResumePrompt?.let { prompt ->
                 VideoResumePromptOverlay(
                     prompt = prompt,
@@ -1281,7 +1723,7 @@ fun ProVideoPlayerScreen(
                         positionMs = prompt.positionMs
                         exoPlayer.playWhenReady = true
                         exoPlayer.play()
-                        showHud("Resumed from ${formatTimecode(prompt.positionMs)}", kind = "seek")
+                        showHud("Resumed from ${formatPlayerTimecode(prompt.positionMs)}", kind = "seek")
                     },
                     onStartOver = {
                         sessionVm.resolveResumeChoice(resumeFromSaved = false)
@@ -1296,366 +1738,252 @@ fun ProVideoPlayerScreen(
         }
     }
 
-    // --- Decoder Selection Sheet ---
+    // --- Decoder Selection Dialog (00:51) ---
     if (showDecoderSheet) {
-        ModalBottomSheet(onDismissRequest = { showDecoderSheet = false }) {
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Select Decoder Mode", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "Switching preserves your exact playback timestamp automatically.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                PlayerDecoderMode.entries.forEach { mode ->
-                    val selected = decoderMode == mode
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                if (decoderMode != mode) {
-                                    sessionVm.setDecoderMode(
-                                        mode = mode,
-                                        currentPosMs = exoPlayer.currentPosition.coerceAtLeast(positionMs),
-                                        playWhenReady = exoPlayer.playWhenReady
-                                    )
-                                }
-                                showDecoderSheet = false
-                            }
-                            .testTag("mx_decoder_${mode.name.lowercase()}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primary) {
-                                Text(
-                                    mode.badge,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(mode.title, style = MaterialTheme.typography.titleMedium)
-                                Text(mode.desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (selected) Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
-                        }
-                    }
+        DecoderSelectDialog(
+            current = decoderMode,
+            accent = accent,
+            onSelect = { mode ->
+                if (decoderMode != mode) {
+                    sessionVm.setDecoderMode(
+                        mode = mode,
+                        currentPosMs = exoPlayer.currentPosition.coerceAtLeast(positionMs),
+                        playWhenReady = exoPlayer.playWhenReady
+                    )
                 }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
+                showDecoderSheet = false
+            },
+            onDismiss = { showDecoderSheet = false }
+        )
     }
 
-    // --- Audio Tracks & Boost Sheet ---
+    // --- Right-Side Audio Track Panel (00:53–00:57) ---
     if (showAudioSheet) {
-        ModalBottomSheet(onDismissRequest = { showAudioSheet = false }) {
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Audio Tracks & Volume Boost", style = MaterialTheme.typography.headlineSmall)
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Volume Boost", style = MaterialTheme.typography.titleSmall)
-                            Text("${100 + (audioBoostDb * 8.3f).toInt()}% (+${audioBoostDb.toInt()} dB)", style = MonoTimecodeStyle)
-                        }
-                        Slider(
-                            value = audioBoostDb,
-                            onValueChange = { sessionVm.setAudioBoostDb(it) },
-                            valueRange = 0f..12f,
-                            modifier = Modifier.testTag("mx_audio_boost_slider")
-                        )
-                    }
-                }
-                Text("Available Audio Tracks", style = MaterialTheme.typography.titleSmall)
-                if (audioTracks.isEmpty()) {
-                    Text("Default single audio track active (open an MKV/multi-dub video to switch languages).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    LazyColumn(modifier = Modifier.fillMaxWidth().height((audioTracks.size * 58).coerceAtMost(200).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(audioTracks) { tr ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (tr.selected && !audioDisabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        sessionVm.setAudioDisabled(false)
-                                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                            .buildUpon()
-                                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                                            .setOverrideForType(TrackSelectionOverride(tr.trackGroup, listOf(tr.trackIndex)))
-                                            .build()
-                                        refreshTrackLists(exoPlayer.currentTracks)
-                                        showAudioSheet = false
-                                    }
-                            ) {
-                                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(tr.label, style = MaterialTheme.typography.titleSmall)
-                                        Text(tr.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    if (tr.selected && !audioDisabled) Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                        }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = {
-                            val next = !audioDisabled
-                            sessionVm.setAudioDisabled(next)
-                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                .buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, next)
-                                .build()
-                            showAudioSheet = false
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (audioDisabled) "Enable Audio" else "Mute / Disable")
-                    }
-                    Button(
-                        onClick = {
-                            showAudioSheet = false
-                            extAudioPicker.launch(arrayOf("audio/*"))
-                        },
-                        modifier = Modifier.weight(1f).testTag("mx_load_ext_audio_btn")
-                    ) {
-                        Text("Load Audio File")
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
+        val selIdx = audioTracks.indexOfFirst { it.selected }
+        AudioTrackSidePanel(
+            audioTracks = audioTracks.map { it.label to it.details },
+            selectedIndex = selIdx,
+            audioDisabled = audioDisabled,
+            audioBoostDb = audioBoostDb,
+            stereoMode = settings.stereoMode,
+            audioDelayMs = audioDelayMs,
+            accent = accent,
+            onSelectTrack = { idx ->
+                val tr = audioTracks.getOrNull(idx) ?: return@AudioTrackSidePanel
+                sessionVm.setAudioDisabled(false)
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                    .setOverrideForType(TrackSelectionOverride(tr.trackGroup, listOf(tr.trackIndex)))
+                    .build()
+                refreshTrackLists(exoPlayer.currentTracks)
+                showAudioSheet = false
+            },
+            onToggleDisable = { disable ->
+                sessionVm.setAudioDisabled(disable)
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, disable)
+                    .build()
+                showAudioSheet = false
+            },
+            onOpenExternal = {
+                showAudioSheet = false
+                extAudioPicker.launch(arrayOf("audio/*"))
+            },
+            onBoostChange = { sessionVm.setAudioBoostDb(it) },
+            onStereoModeChange = { mode -> sessionVm.updateSettings { it.copy(stereoMode = mode) } },
+            onAudioDelayChange = { sessionVm.setAudioDelayMs(it) },
+            onDismiss = { showAudioSheet = false }
+        )
     }
 
-    // --- Subtitle Sheet ---
+    // --- Right-Side Subtitle Panel ---
     if (showSubtitleSheet) {
-        ModalBottomSheet(onDismissRequest = { showSubtitleSheet = false }) {
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Subtitles", style = MaterialTheme.typography.headlineSmall)
-                if (subtitleTracks.isEmpty()) {
-                    Text("No embedded subtitles found. Load a .srt or .vtt file below.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    subtitleTracks.forEach { st ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (st.selected && !subtitlesDisabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    sessionVm.setSubtitlesDisabled(false)
-                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                        .buildUpon()
-                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                        .setOverrideForType(TrackSelectionOverride(st.trackGroup, listOf(st.trackIndex)))
-                                        .build()
-                                    refreshTrackLists(exoPlayer.currentTracks)
-                                    showSubtitleSheet = false
-                                }
-                        ) {
-                            Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(st.label, style = MaterialTheme.typography.titleSmall)
-                                    Text(st.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                if (st.selected && !subtitlesDisabled) Icon(Icons.Rounded.Check, null, tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = {
-                            val next = !subtitlesDisabled
-                            sessionVm.setSubtitlesDisabled(next)
-                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                .buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, next)
-                                .build()
-                            showSubtitleSheet = false
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (subtitlesDisabled) "Show Subtitles" else "Hide Subtitles")
-                    }
-                    Button(
-                        onClick = {
-                            showSubtitleSheet = false
-                            extSubPicker.launch(arrayOf("*/*"))
-                        },
-                        modifier = Modifier.weight(1f).testTag("mx_load_ext_sub_btn")
-                    ) {
-                        Icon(Icons.Rounded.ClosedCaption, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Open .SRT/.VTT")
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-            }
-        }
+        val selIdx = subtitleTracks.indexOfFirst { it.selected }
+        SubtitleSidePanel(
+            subtitleTracks = subtitleTracks.map { it.label to it.details },
+            selectedIndex = selIdx,
+            subtitlesDisabled = subtitlesDisabled,
+            settings = settings,
+            accent = accent,
+            onSelectTrack = { idx ->
+                val st = subtitleTracks.getOrNull(idx) ?: return@SubtitleSidePanel
+                sessionVm.setSubtitlesDisabled(false)
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(st.trackGroup, listOf(st.trackIndex)))
+                    .build()
+                refreshTrackLists(exoPlayer.currentTracks)
+                showSubtitleSheet = false
+            },
+            onToggleDisable = { disable ->
+                sessionVm.setSubtitlesDisabled(disable)
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, disable)
+                    .build()
+                showSubtitleSheet = false
+            },
+            onOpenExternal = {
+                showSubtitleSheet = false
+                extSubPicker.launch(arrayOf("*/*"))
+            },
+            onUpdateSettings = sessionVm::updateSettings,
+            onDismiss = { showSubtitleSheet = false }
+        )
     }
 
-    // --- Playback Speed Sheet ---
-    if (showSpeedSheet) {
-        ModalBottomSheet(onDismissRequest = { showSpeedSheet = false }) {
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Playback Speed", style = MaterialTheme.typography.headlineSmall)
-                    Text("${"%.2f".format(playbackSpeed)}×", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+    // --- Real 5-Band Equalizer Sheet (00:13) ---
+    if (showEqPanel) {
+        VideoEqBottomPanel(
+            enabled = settings.eqEnabled,
+            presetName = settings.eqPresetName,
+            bandLevelsMb = settings.eqBandLevelsMb,
+            accent = accent,
+            onToggleEnabled = { on -> sessionVm.updateSettings { it.copy(eqEnabled = on) } },
+            onSelectPreset = { name, bands -> sessionVm.updateSettings { it.copy(eqEnabled = true, eqPresetName = name, eqBandLevelsMb = bands) } },
+            onBandChange = { idx, mb ->
+                sessionVm.updateSettings { cur ->
+                    val next = cur.eqBandLevelsMb.toMutableList()
+                    while (next.size < 5) next.add(0)
+                    next[idx] = mb
+                    cur.copy(eqPresetName = "Custom", eqBandLevelsMb = next)
                 }
-                Slider(
-                    value = playbackSpeed,
-                    onValueChange = { sessionVm.setPlaybackSpeed((kotlin.math.round(it * 20f) / 20f).coerceIn(0.25f, 4f)) },
-                    valueRange = 0.25f..4f,
-                    modifier = Modifier.testTag("mx_speed_slider")
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f, 4f)) { spd ->
-                        FilterChip(
-                            selected = kotlin.math.abs(playbackSpeed - spd) < 0.03f,
-                            onClick = { sessionVm.setPlaybackSpeed(spd) },
-                            label = { Text("${if (spd % 1f == 0f) spd.toInt().toString() else spd.toString()}×") }
-                        )
-                    }
-                }
-                Text("Tip: Press & hold anywhere on the video for instant 2× fast-forward!", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(16.dp))
-            }
-        }
+            },
+            onDismiss = { showEqPanel = false }
+        )
     }
 
-    // --- More Options Sheet ---
+    // --- Right-Side More Options Grid (00:59–01:05) ---
     if (showMoreSheet) {
-        ModalBottomSheet(onDismissRequest = { showMoreSheet = false }) {
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("Screen & Pro Tools", style = MaterialTheme.typography.headlineSmall)
-
-                Text("Screen Aspect Mode", style = MaterialTheme.typography.titleSmall)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(PlayerResizeMode.entries) { mode ->
-                        FilterChip(
-                            selected = resizeMode == mode,
-                            onClick = { sessionVm.setResizeMode(mode) },
-                            label = { Text(mode.label) },
-                            modifier = Modifier.testTag("mx_resize_chip_${mode.name.lowercase()}")
-                        )
-                    }
+        val currentBookmarks = videoUri?.let { settings.bookmarksFor(it.toString()) }.orEmpty()
+        val hasBookmarkHere = currentBookmarks.any { kotlin.math.abs(it - positionMs) < 3000L }
+        MoreOptionsSideGrid(
+            settings = settings,
+            nightMode = nightModeEnabled,
+            mirrorH = mirrorH,
+            flipV = flipV,
+            hasBookmarkHere = hasBookmarkHere,
+            accent = accent,
+            onOpenQueue = { showMoreSheet = false; showQueuePanel = true },
+            onCycleResize = { cycleResizeMode() },
+            onToggleBookmark = {
+                videoUri?.let {
+                    sessionVm.toggleBookmark(it, positionMs)
+                    Toast.makeText(context, if (hasBookmarkHere) "Bookmark removed" else "Bookmarked ${formatPlayerTimecode(positionMs)}", Toast.LENGTH_SHORT).show()
                 }
+            },
+            onEditVideo = {
+                val u = videoUri
+                saveNow()
+                showMoreSheet = false
+                if (u != null) onEditInVideoStudio(u)
+            },
+            onToggleNightMode = { sessionVm.toggleNightMode() },
+            onOpenEq = { showMoreSheet = false; showEqPanel = true },
+            onShowInfo = { showMoreSheet = false; showInfoDialog = true },
+            onEnterPip = { showMoreSheet = false; enterPipModeNow() },
+            onCycleSleepTimer = {
+                val nextMin = when (sleepTimerMinutes) { 0 -> 15; 15 -> 30; 30 -> 60; else -> 0 }
+                sessionVm.setSleepTimer(nextMin, if (nextMin > 0) System.currentTimeMillis() + nextMin * 60_000L else 0L)
+                Toast.makeText(context, if (nextMin == 0) "Sleep timer off" else "Sleep timer: ${nextMin}m", Toast.LENGTH_SHORT).show()
+            },
+            onToggleMirror = { sessionVm.toggleMirrorH() },
+            onToggleFlipV = { sessionVm.toggleFlipV() },
+            onToggleLock = { showMoreSheet = false; isLocked = true },
+            onOpenSettings = { showMoreSheet = false; showFullSettings = true },
+            onResetAll = {
+                sessionVm.resetVideoTransformAndDisplay()
+                zoomScale = 1f
+                showMoreSheet = false
+                showHud("Display & Audio Reset", kind = "resize")
+            },
+            onToggleShortcutsBar = { on -> sessionVm.updateSettings { it.copy(showShortcutsBar = on) } },
+            onToggleShortcutItem = sessionVm::toggleShortcut,
+            onDismiss = { showMoreSheet = false }
+        )
+    }
 
-                Text("Screen Rotation", style = MaterialTheme.typography.titleSmall)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(PlayerOrientationMode.entries) { mode ->
-                        FilterChip(
-                            selected = orientationMode == mode,
-                            onClick = {
-                                saveNow()
-                                sessionVm.setOrientationMode(mode)
-                                activity?.requestedOrientation = mode.activityInfo
-                            },
-                            label = { Text(mode.label) },
-                            modifier = Modifier.testTag("mx_orient_chip_${mode.name.lowercase()}")
-                        )
-                    }
-                }
-
-                Text("Resume Playback", style = MaterialTheme.typography.titleSmall)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(VideoResumeMode.entries) { mode ->
-                        FilterChip(
-                            selected = historyState.resumeMode == mode,
-                            onClick = { sessionVm.setResumeMode(mode) },
-                            label = { Text(mode.label) }
-                        )
-                    }
-                }
-
-                Text("A–B Repeat Loop", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = { sessionVm.setLoopPoints(positionMs, loopBMs) }, modifier = Modifier.weight(1f)) {
-                        Text(if (loopAMs >= 0L) "A: ${formatTimecode(loopAMs)}" else "Set A")
-                    }
-                    OutlinedButton(onClick = { if (loopAMs >= 0L && positionMs > loopAMs) sessionVm.setLoopPoints(loopAMs, positionMs) }, modifier = Modifier.weight(1f)) {
-                        Text(if (loopBMs > 0L) "B: ${formatTimecode(loopBMs)}" else "Set B")
-                    }
-                    TextButton(onClick = { sessionVm.setLoopPoints(-1L, -1L) }) {
-                        Text("Clear")
-                    }
-                }
-
-                Text("Sleep Timer", style = MaterialTheme.typography.titleSmall)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf(0, 15, 30, 60)) { mins ->
-                        FilterChip(
-                            selected = sleepTimerMinutes == mins,
-                            onClick = {
-                                sessionVm.setSleepTimer(
-                                    minutes = mins,
-                                    deadlineMs = if (mins > 0) System.currentTimeMillis() + mins * 60_000L else 0L
-                                )
-                            },
-                            label = { Text(if (mins == 0) "Off" else "${mins}m") }
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = {
-                            showMoreSheet = false
-                            takeSnapshot()
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.CameraAlt, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Snapshot")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val u = videoUri
-                            saveNow()
-                            showMoreSheet = false
-                            if (u != null) onEditInVideoStudio(u)
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Edit Video")
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
+    // --- Playing Queue Side Drawer ---
+    if (showQueuePanel) {
+        val queueTitles = remember(activeQueue) {
+            activeQueue.mapIndexed { idx, uri ->
+                historyState.recordFor(uri)?.title?.takeIf { it.isNotBlank() && !it.all(Char::isDigit) }
+                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { !it.all(Char::isDigit) }
+                    ?: "Video #${idx + 1}"
             }
         }
+        PlayingQueueSidePanel(
+            queueTitles = queueTitles,
+            currentIndex = activeQueueIdx,
+            accent = accent,
+            onSelectIndex = { idx ->
+                saveNow()
+                sessionVm.switchQueueIndex(idx)
+                showQueuePanel = false
+            },
+            onDismiss = { showQueuePanel = false }
+        )
+    }
+
+    // --- Video Info & Bookmarks Dialog ---
+    if (showInfoDialog && videoUri != null) {
+        val bm = settings.bookmarksFor(videoUri.toString())
+        AlertDialog(
+            onDismissRequest = { showInfoDialog = false },
+            title = { Text("Video Info", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(titleText, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                    Text("Decoder: ${decoderMode.badge} • Aspect: ${resizeMode.label}", style = MaterialTheme.typography.bodySmall)
+                    Text("Duration: ${formatPlayerTimecode(durationMs)} • Position: ${formatPlayerTimecode(positionMs)}", style = MaterialTheme.typography.bodySmall)
+                    if (bm.isNotEmpty()) {
+                        Text("Bookmarks (tap to jump):", style = MaterialTheme.typography.labelLarge)
+                        InlineBookmarkJumpRow(
+                            bookmarksMs = bm,
+                            accent = accent,
+                            onJump = { ms ->
+                                exoPlayer.seekTo(ms)
+                                positionMs = ms
+                                showInfoDialog = false
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showInfoDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    // --- Full-Screen MX Player Settings Hierarchy (01:06–01:45) ---
+    if (showFullSettings) {
+        VideoPlayerSettingsScreen(
+            settings = settings,
+            historyState = historyState,
+            decoderMode = decoderMode,
+            resizeMode = resizeMode,
+            onUpdateSettings = sessionVm::updateSettings,
+            onResumeModeChange = sessionVm::setResumeMode,
+            onDecoderChange = { mode -> sessionVm.setDecoderMode(mode) },
+            onResizeChange = sessionVm::setResizeMode,
+            onClearHistory = {
+                sessionVm.clearWatchHistory()
+                Toast.makeText(context, "Watch history cleared", Toast.LENGTH_SHORT).show()
+            },
+            onClearBookmarks = {
+                sessionVm.settingsStore.clearBookmarks()
+                Toast.makeText(context, "Bookmarks cleared", Toast.LENGTH_SHORT).show()
+            },
+            onResetAllSettings = {
+                sessionVm.settingsStore.resetAll()
+                Toast.makeText(context, "Settings reset to defaults", Toast.LENGTH_SHORT).show()
+            },
+            onBack = { showFullSettings = false }
+        )
     }
 }
 
@@ -1705,15 +2033,15 @@ private fun VerticalGestureBar(
 }
 
 @Composable
-private fun StatusBadge(text: String) {
+private fun StatusBadge(text: String, accent: Color = Color(0xFF00C2FF)) {
     Surface(
         shape = RoundedCornerShape(99.dp),
-        color = Color(0xFF00C2FF).copy(alpha = 0.2f),
-        border = BorderStroke(1.dp, Color(0xFF00C2FF).copy(alpha = 0.6f))
+        color = accent.copy(alpha = 0.2f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.6f))
     ) {
         Text(
             text = text,
-            color = Color(0xFF80F0FF),
+            color = accent,
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
